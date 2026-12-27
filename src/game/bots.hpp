@@ -2,6 +2,7 @@
 #pragma once
 
 #include <atomic>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -10,6 +11,7 @@
 
 #include "match.hpp"
 #include "pilot.hpp"
+#include "voices.hpp"
 
 namespace game {
 
@@ -23,6 +25,7 @@ public:
     std::string remove();                               // the last one that came; empty: there was none
     int many() const { return many_; }
     void skill(int k) { skill_ = k; }                   // at once, of all of them
+    void talks(bool on) { talks_ = on; }                // whether they say anything
     std::vector<mc::Vec3> where() const;
     std::string log() const;                            // (development)
 private:
@@ -37,8 +40,23 @@ private:
     mutable std::mutex lock_, whereLock_;
     std::vector<mc::Vec3> where_;
     std::vector<std::pair<int, mc::Vec3>> opened_;      // where the gifts hang
+    struct Laid { mc::Vec3 at; double since; };
+    std::vector<Laid> laid_;                            // the heavy clouds, and since when
+    std::vector<Cloud> clouds_;
+    mc::Vec3 last_[match::kPlayers] = {};               // where each has laid the last of his
+    void lays(int who, mc::Vec3 at, double now);
+    struct Flight { int many = 0, alive = 0; bool busy = false; double died = -99.0; std::vector<bool> dead; };
+    std::map<std::uint32_t, Flight> flights_;           // the flocks something has happened to: which of them are dead here; busy: they are after somebody
+    std::vector<graveyard::Bird> birds_;
+    void birds(Bot& b, double now);
+    float nearest_ = 99999.0f;                          // (development) no bird has been nearer
+    int bagged_ = 0, quips_ = 0;                        // (development)
+    // what they say
+    std::vector<int> decks_[voices::kSpeakers][voices::kOccasions];   // no line comes again before all have been
+    void means(Bot& b, voices::Occasion what, int whom, float in, double now);
+    void speaks(Bot& b, double now);
     std::thread thread_;
-    std::atomic<bool> on_{false};
+    std::atomic<bool> on_{false}, talks_{true};
     std::atomic<int> many_{0}, skill_{kNormal};
     std::atomic<float> load_{0.0f};                     // of the time, how much it takes
     mc::Rng rng_{1};

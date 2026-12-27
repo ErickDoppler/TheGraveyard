@@ -43,6 +43,7 @@ struct Address {
     std::uint16_t port = 0;    // the same
     bool operator==(const Address&) const = default;
     std::string text() const;
+    std::string who() const { const std::string s = text(); return s.substr(0, s.find(':')); }   // without the port
 };
 bool resolve(const std::string& host, std::uint16_t port, Address& to);   // "192.168.1.5", "192.168.1.5:27960", "a.name.net"; may take a while
 std::vector<std::string> ownAddresses();                                  // this computer's, on its networks
@@ -67,6 +68,9 @@ using Hash = std::array<std::uint8_t, 32>;
 Hash keyed(const std::string& key, const Bytes& what);   // HMAC-SHA-256
 void random(void* to, std::size_t n);
 bool same(const Hash& a, const Hash& b);                 // takes as long whatever is in them
+// A line somebody else has written, as it may stand on a screen: whole letters only, no control characters, nothing that turns the writing round; so many bytes at most.
+std::string tidy(const std::string& s, std::size_t most);
+std::string lower(const std::string& s);                 // in any alphabet, and without its spaces: two names that only look different are one
 
 struct Message { std::uint8_t kind = 0; Bytes what; };
 

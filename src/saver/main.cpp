@@ -86,6 +86,8 @@ const char* const kHelp =
     "## THE MATCH\n"
     "J - the map\n"
     "Tab - the leaderboard\n"
+    "F4 - write to the others; it flies itself meanwhile\n"
+    "F2 - your own server: mute, send away, ban\n"
     "Esc - the menu\n"
     "T - an hour on, while alone\n"
     "F5 / F6 - computer pilots: more, less\n"
@@ -390,7 +392,7 @@ struct Room {
 // The guns, the flares and what is hit: each a burst of noise and a thump, made as it is heard.
 class Bangs {
 public:
-    std::atomic<int> shots{0}, flares{0}, hits{0}, breaks{0}, booms{0}, bursts{0}, glass{0}, splashes{0}, cries{0}, yells{0}, gifts{0}, wanes{0}, gift{0};
+    std::atomic<int> shots{0}, flares{0}, hits{0}, breaks{0}, booms{0}, bursts{0}, glass{0}, splashes{0}, cries{0}, yells{0}, gifts{0}, wanes{0}, gift{0}, shells{0}, stabs{0};
     std::atomic<float> loud{0.0f}, smoke{0.0f};
     void add(float* both, int frames) {   // 48000 a second, two channels
         if (const int n = shots.exchange(0); n > 0) start(0, 1.0f);
@@ -403,7 +405,9 @@ public:
         if (const int n = splashes.exchange(0); n > 0) start(5, std::min(0.6f + 0.25f * static_cast<float>(n), 1.3f));
         if (const int n = cries.exchange(0); n > 0) start(6, 0.6f);
         if (const int n = yells.exchange(0); n > 0) start(6, 2.4f);      // (over its own jets)
-        if (const int n = gifts.exchange(0); n > 0) start(8 + gift.load(), 1.0f);
+        if (const int n = gifts.exchange(0); n > 0) start(gift.load() == 3 ? 14 : 8 + gift.load(), 1.0f);
+        if (const int n = shells.exchange(0); n > 0) start(13, 1.5f);
+        if (const int n = stabs.exchange(0); n > 0) start(15, 1.1f);
         if (const int n = wanes.exchange(0); n > 0) start(11, 0.9f);
         const float want = loud.load(std::memory_order_relaxed), more = smoke.load(std::memory_order_relaxed);
         for (int k = 0; k < frames; ++k) {
@@ -455,10 +459,19 @@ public:
                     v = n * 0.75f * std::exp(-t * 42.0f) + o.low * 1.1f * std::min(t * 14.0f, 1.0f) * std::exp(-t * 3.0f) + 0.25f * n * o.kick * o.kick;
                     for (int j = 0; j < 7; ++j) v += 0.085f * std::sin(kTau * kRing[j] * (1.0f + 0.03f * o.side) * t) * (std::exp(-t * (9.0f + 2.0f * static_cast<float>(j))) + 0.8f * o.kick * (j % 2 ? 1.0f : 0.5f));
                     if (t > 2.0f) o.t = -1.0f;
+                } else if (o.kind == 13) { // the cannon: a blow, and its echo from the wrecks
+                    o.low += (n - o.low) * (0.03f + 0.42f * std::exp(-t * 45.0f));
+                    v = o.low * (1.5f * std::exp(-t * 20.0f) + 0.55f * std::exp(-t * 4.5f)) + 1.1f * std::sin(kTau * (43.0f * t + 1.9f * (1.0f - std::exp(-t * 38.0f)))) * std::exp(-t * 12.0f);
+                    if (t > 1.1f) o.t = -1.0f;
+                } else if (o.kind == 15) { // a hornet's sting: an angry buzz, a crack at its head
+                    o.kick += kTau * (185.0f + 60.0f * std::exp(-t * 6.0f) + 22.0f * std::sin(kTau * 27.0f * t)) / 48000.0f, o.low += (n - o.low) * 0.5f;
+                    const float saw = std::remainder(o.kick, kTau) / 3.14159265f;
+                    v = 0.42f * saw * std::min(t * 60.0f, 1.0f) * std::exp(-t * 3.6f) * (0.7f + 0.3f * std::sin(kTau * 51.0f * t)) + o.low * 0.9f * std::exp(-t * 70.0f);
+                    if (t > 1.2f) o.t = -1.0f;
                 } else if (o.kind > 7) {   // picked up: four notes like struck glass, each kind its own; and two that fall, when a shield has run out
-                    static constexpr float kNotes[4][4] = {{523.25f, 659.26f, 783.99f, 1046.5f}, {392.0f, 392.0f, 587.33f, 783.99f}, {349.23f, 523.25f, 698.46f, 1046.5f}, {523.25f, 349.23f, 0.0f, 0.0f}};
+                    static constexpr float kNotes[5][4] = {{523.25f, 659.26f, 783.99f, 1046.5f}, {392.0f, 392.0f, 587.33f, 783.99f}, {349.23f, 523.25f, 698.46f, 1046.5f}, {523.25f, 349.23f, 0.0f, 0.0f}, {466.16f, 739.99f, 622.25f, 932.33f}};
                     for (int j = 0; j < 4; ++j) {
-                        const float f = kNotes[o.kind - 8][j], s = t - 0.085f * static_cast<float>(j);
+                        const float f = kNotes[o.kind == 14 ? 4 : o.kind - 8][j], s = t - 0.085f * static_cast<float>(j);
                         if (f > 0.0f && s > 0.0f) v += 0.34f * std::min(s * 250.0f, 1.0f) * (std::sin(kTau * f * s) * std::exp(-s * 4.5f) + 0.25f * std::sin(kTau * f * 2.76f * s) * std::exp(-s * 13.0f));
                     }
                     if (t > 1.5f) o.t = -1.0f;
@@ -562,7 +575,7 @@ public:
         }
         if (c.coughs != coughs_) coughs_ = c.coughs, aero_cough(synth_, 0.55f + 0.09f * static_cast<float>(coughs_ * 7 % 5));
         bangs_.loud = guns * loud * std::clamp(1.0f - (c.away - 14.0f) / 700.0f, 0.0f, 1.0f), bangs_.smoke = c.smoke;
-        if (c.shots != shots_) shots_ = c.shots, ++bangs_.shots;
+        if (c.shots != shots_) { shots_ = c.shots; if (c.shells == shells_) ++bangs_.shots; }
         if (c.flares != flares_) flares_ = c.flares, ++bangs_.flares;
         if (c.hits != hits_) hits_ = c.hits, ++bangs_.hits;
         if (c.breaks != breaks_) breaks_ = c.breaks, ++bangs_.breaks;
@@ -574,6 +587,8 @@ public:
         if (c.yells != yells_) yells_ = c.yells, ++bangs_.yells;
         if (c.gifts != gifts_) gifts_ = c.gifts, bangs_.gift = c.gift, ++bangs_.gifts;
         if (c.wanes != wanes_) wanes_ = c.wanes, ++bangs_.wanes;
+        if (c.shells != shells_) shells_ = c.shells, ++bangs_.shells;
+        if (c.stabs != stabs_) stabs_ = c.stabs, ++bangs_.stabs;
     }
 
 private:
@@ -584,7 +599,7 @@ private:
     float share_[3] = {1.0f, 0.0f, 0.0f}, thrust_ = 0.0f;               // (share_: the sound card's thread's own)
     SDL_AudioStream* stream_ = nullptr;
     Bangs bangs_;
-    int coughs_ = 0, shots_ = 0, flares_ = 0, hits_ = 0, breaks_ = 0, booms_ = 0, bursts_ = 0, glass_ = 0, splashes_ = 0, cries_ = 0, yells_ = 0, gifts_ = 0, wanes_ = 0;
+    int coughs_ = 0, shots_ = 0, flares_ = 0, hits_ = 0, breaks_ = 0, booms_ = 0, bursts_ = 0, glass_ = 0, splashes_ = 0, cries_ = 0, yells_ = 0, gifts_ = 0, wanes_ = 0, shells_ = 0, stabs_ = 0;
 };
 
 // Is this file the screen saver, by its name? Then it is silent, however it was started.
@@ -1309,6 +1324,9 @@ int main(int argc, char** argv) {
                 else if (std::sscanf(c, "swarm %f", v) == 1) world.swarm(v[0]), wait = 1;
                 else if (std::sscanf(c, "gift %f,%f,%f", v, v + 1, v + 2) == 3) { const graveyard::Flyer me = world.me(); world.gift(60000 + static_cast<int>(shot), static_cast<match::Gift>(static_cast<int>(v[0])), me.at + me.turn.forward() * v[1] + me.turn.x * v[2]), wait = 1; }   // (the kind, metres ahead, to the right: only here)
                 else if (!std::strcmp(c, "ram")) world.ram(), wait = 1;
+                else if (std::sscanf(c, "power %f", v) == 1) { const int k = std::clamp(static_cast<int>(v[0]), 0, match::kPowers); world.power(static_cast<match::Power>(k), match::kHolds[k].seconds, match::kHolds[k].many), wait = 1; }   // (without the server: only we see it)
+                else if (std::sscanf(c, "seat %f", v) == 1) world.seat(v[0] > 0.5f), wait = 1;
+                else if (!std::strcmp(c, "sting")) world.stings(), wait = 1;
                 else if (std::sscanf(c, "ram %f", v) == 1) world.ram(v[0]), wait = 1;
                 else if (std::sscanf(c, "plug %f", v) == 1) {   // 1 a flight stick, 2 a game pad
                     SDL_VirtualJoystickDesc d;

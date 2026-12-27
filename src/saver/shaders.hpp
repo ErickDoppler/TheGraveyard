@@ -140,7 +140,13 @@ vec3 lightOn(vec3 n, float sun, float open_) {
     vec3 amb = mix(uLow * vec3(0.42, 0.36, 0.30), mix(uLow, uHigh, 0.55), n.y * 0.5 + 0.5) * 0.62;
     return amb * (0.10 + 0.90 * open_) + uSunColour * max(dot(n, uSun), 0.0) * sun;
 }
-vec3 film(vec3 c) { c = max(c, 0.0); c = c * (2.51 * c + 0.03) / (c * (2.43 * c + 0.59) + 0.14); return pow(clamp(c, 0.0, 1.0), vec3(1.0 / 2.2)); }
+uniform float uHawk, uEmber;   // with a hawk's eye the world has lost its colours; and what is alive in it and an enemy glows like a filament
+vec3 film(vec3 c) {
+    c = max(c, 0.0); c = c * (2.51 * c + 0.03) / (c * (2.43 * c + 0.59) + 0.14); c = pow(clamp(c, 0.0, 1.0), vec3(1.0 / 2.2));
+    if (uHawk <= 0.0) return c;
+    float l = dot(c, vec3(0.30, 0.59, 0.11));
+    return mix(mix(c, vec3(l) * vec3(0.95, 0.99, 1.02), uHawk * 0.62), vec3(1.0, 0.60, 0.20) * (0.52 + 0.62 * l), uEmber * uHawk * 0.78);
+}
 )";
 
 inline constexpr const char* kShipVert = R"(
@@ -492,7 +498,7 @@ void main() {
 // What the biplane leaves behind it: smoke, flares, tracers, sparks, and the marks one aims by. Each a square turned to the eye.
 inline constexpr const char* kPuffVert = R"(
 layout(location = 0) in vec4 aWhere;   // from uAnchor; how big
-layout(location = 1) in vec4 aLong;    // drawn out along this, metres (a tracer, a spark); what it is: 0 smoke, 1 a glow, 2 a streak, 3 a mark, 4 a finer one, 5 an arrow head, 6 .. 8 what is to be picked up, 9 a shield, 10 a drop, 11 a stain (which way it faces), 12 a sheet of what splashes, 13 a splinter of glass
+layout(location = 1) in vec4 aLong;    // drawn out along this, metres (a tracer, a spark); what it is: 0 smoke, 1 a glow, 2 a streak, 3 a mark, 4 a finer one, 5 an arrow head, 6 .. 8 what is to be picked up, 9 a shield, 10 a drop, 11 a stain (which way it faces), 12 a sheet of what splashes, 13 a splinter of glass, 14 a heavy cloud, 15 the "?"
 layout(location = 2) in vec4 aColour;
 layout(location = 3) in vec2 aWho;     // a number of its own; how old, 0 .. 1
 uniform float uPixel;
@@ -525,9 +531,10 @@ void main() {
     } else if (aLong.w > 10.5 && aLong.w < 11.5) {
         vZ = aLong.xyz, vX = normalize(cross(abs(vZ.y) > 0.9 ? vec3(1.0, 0.0, 0.0) : vec3(0.0, 1.0, 0.0), vZ)), vY = cross(vZ, vX);
         p = at + (vX * k.x + vY * k.y) * size + to / max(d, 0.001) * min(0.25 + 0.004 * d, d * 0.3);   // (a little nearer than what it lies on)
-    } else p = at + (vX * k.x + vY * k.y) * (aLong.w > 5.5 ? size / sqrt(max(1.0 - size * size / max(d * d, 0.01), 0.06)) : aLong.w > 2.5 ? size * d : size);   // (a ball seen from near by stands out over its own middle)
+    } else p = at + (vX * k.x + vY * k.y) * (aLong.w > 5.5 && (aLong.w < 13.5 || aLong.w > 14.5) ? size / sqrt(max(1.0 - size * size / max(d * d, 0.01), 0.06)) : aLong.w > 2.5 && aLong.w < 13.5 ? size * d : size);   // (a ball seen from near by stands out over its own middle)
     vBall = vec4(uAnchor + at, size), vEye = uAnchor + uHead[V];
     if (aLong.w < 0.5) alpha *= smoothstep(1.5, 9.0, d - size * 0.4);   // (no wall of it before the eye)
+    if (aLong.w > 13.5 && aLong.w < 14.5) alpha *= smoothstep(0.55, 1.25, d / max(size, 0.01));   // (in the middle of it the last pass has it)
     vUv = k, vColour = vec4(aColour.rgb, alpha), vWhat = vec3(aLong.w, aWho), vAt = uAnchor + p;
     gl_Position = uTurn[V] * vec4(p - uHead[V], 1.0);
 }
@@ -544,6 +551,15 @@ out vec4 fragColour;   // what it gives, and how much of what is behind it it ta
 float slab(float d, float z, float half_, float round_) { vec2 w = vec2(d, abs(z) - half_) + round_; return min(max(w.x, w.y), 0.0) + length(max(w, 0.0)) - round_; }
 float boxed(vec3 p, vec3 b, float r) { vec3 q = abs(p) - b + r; return length(max(q, 0.0)) + min(max(q.x, max(q.y, q.z)), 0.0) - r; }
 float thing(vec3 p, float which) {
+    if (which < 5.0) {   // a question mark: most of a ring, a stem, and a ball under it
+        vec2 q = p.xy - vec2(0.0, 0.30), e = vec2(cos(1.92), sin(1.92)) * 0.30;
+        q = vec2(q.x * 0.5 + q.y * 0.866, abs(q.y * 0.5 - q.x * 0.866));      // (the ring's middle is up and to the right)
+        float ring = q.y * e.x < q.x * e.y || q.x > 0.0 ? abs(length(q) - 0.30) : length(q - e);
+        vec2 a = vec2(0.193, 0.070), b = vec2(0.0, -0.11);
+        vec2 s = p.xy - a, l = b - a, t = p.xy - b;
+        float stem = min(length(s - l * clamp(dot(s, l) / dot(l, l), 0.0, 1.0)), length(t - vec2(0.0, clamp(t.y, -0.16, 0.0))));
+        return min(slab(min(ring, stem) - 0.105, p.z, 0.13, 0.06), length(p - vec3(0.0, -0.58, 0.0)) - 0.145) * 0.85;
+    }
     if (which < 6.5) {
         vec2 q = vec2(abs(p.x), p.y + 0.56) / 1.02;
         float d = q.x + q.y > 1.0 ? length(q - vec2(0.25, 0.75)) - 0.35355 : sqrt(min(dot(q - vec2(0.0, 1.0), q - vec2(0.0, 1.0)), dot(q - 0.5 * max(q.x + q.y, 0.0), q - 0.5 * max(q.x + q.y, 0.0)))) * sign(q.x - q.y);
@@ -613,6 +629,21 @@ void wet(vec3 n, vec3 way, vec3 c, float thick, float a) {
     fragColour = vec4(film(fogged(light, vAt)) * a, a);
 }
 void main() {
+    if (vWhat.x > 14.5) { hung(4.0); return; }
+    if (vWhat.x > 13.5) {                                                       // of a heavy cloud: billows, dark below, and the sun at its edges
+        float r = length(vUv);
+        if (r > 1.0) discard;
+        float own = vWhat.y * 37.0, bulge = sqrt(max(1.0 - r * r, 0.0));
+        vec3 from = vX * vUv.x + vY * vUv.y + vZ * bulge, q = from * 1.55 + own + vec3(0.0, -vWhat.z * 0.9, 0.0);
+        float big = wNoise(q * 1.3), torn = big * 0.55 + wNoise(q * 2.9 + 5.0) * 0.30 + wNoise(q * 6.1 + 9.0) * 0.15;
+        float a = smoothstep(0.0, 0.55, bulge + (torn - 0.5) * 1.15 - 0.16) * vColour.a;
+        if (a < 0.004) discard;
+        vec3 n = normalize(from + (torn - 0.5) * 1.5 * vec3(0.4, 1.0, 0.4) + (vec3(wNoise(q * 2.3 + 20.0), wNoise(q * 2.3 + 40.0), wNoise(q * 2.3 + 60.0)) - 0.5) * 1.1);
+        float lit = smoothstep(-0.55, 1.0, dot(n, uSun)), deep = 0.55 + 0.45 * smoothstep(0.30, 0.66, torn);
+        vec3 light = vColour.rgb * deep * (mix(uLow, uHigh, 0.5 + 0.4 * n.y) * (0.52 + 0.24 * n.y) + uSunColour * lit * 0.44 + uSunColour * pow(max(dot(-vZ, uSun), 0.0), 5.0) * (1.0 - bulge) * 0.5);
+        fragColour = vec4(film(fogged(light, vAt)) * a, a);
+        return;
+    }
     if (vWhat.x > 12.5) {                                                       // it turns over and over, and flashes when it lies right
         float a = vWhat.y * 50.0 + vWhat.z * (18.0 + 30.0 * fract(vWhat.y * 7.0)), b = vWhat.y * 91.0 + vWhat.z * 23.0;
         vec2 q = mat2(cos(a), sin(a), -sin(a), cos(a)) * vUv;

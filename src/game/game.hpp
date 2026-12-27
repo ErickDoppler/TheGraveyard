@@ -1,6 +1,7 @@
 // The game round the world: the menu, the server and the client, the boards, the map. main.cpp gives it the keys and calls it once a frame.
 #pragma once
 
+#include <deque>
 #include <future>
 #include <string>
 #include <vector>
@@ -18,7 +19,7 @@ namespace game {
 
 class Game {
 public:
-    enum class Page { Main, Host, Join, Options, Credits, Flight, Pause };
+    enum class Page { Main, Host, Join, Options, Credits, Flight, Pause, Lobby };
     Settings set;
     std::string file;                                   // where the settings are kept; empty: nowhere
     bool noRouter = false;                              // (development)
@@ -35,14 +36,15 @@ public:
     void draw(int w, int h, bool vr);
     void again() { ui_.flush(); }                       // the same once more, for the other eye
     void quietly() { const bool d = hands_.down; hands_ = {}, hands_.down = d, writing_ = false; }   // (nothing to be drawn: the keys are not kept for later)
-    bool hides() const { return page_ == Page::Main || page_ == Page::Options || page_ == Page::Credits; }   // nothing of the world is to be seen
+    bool hides() const { return page_ == Page::Main || page_ == Page::Options || page_ == Page::Credits || page_ == Page::Lobby; }   // nothing of the world is to be seen
     bool picks() const { return page_ == Page::Host || page_ == Page::Join; }   // an aeroplane is chosen: it stands above the panel
-    bool pointer() const { return page_ != Page::Flight; }
+    bool busy() const { return talk_ || desk_; }        // in the air, but the hands are at the keys: the aeroplane flies itself
+    bool pointer() const { return page_ != Page::Flight || busy(); }
     bool writes() const { return writing_; }            // letters are being typed
-    bool panel() const { return page_ != Page::Flight || board_ || map_ || tab_; }   // something to read: in the headset a board is hung up for it
+    bool panel() const { return page_ != Page::Flight || board_ || map_ || tab_ || busy(); }   // something to read: in the headset a board is hung up for it
     bool inMatch() const { return client_.is() == match::Client::Is::In; }
     float quiet() const { return page_ == Page::Flight || page_ == Page::Pause ? 1.0f : hides() ? 0.0f : 0.35f; }
-    void go(Page p) { page_ = p, focus_ = p == Page::Host ? set.craft : 0, scroll_ = 0.0f; if (world_) world_->hold(p == Page::Host || in_); if (p == Page::Host && world_) world_->setHour(static_cast<float>(set.clock) / 60.0f), flaps_[0] = flaps_[1] = {}; }
+    void go(Page p) { talk_ = desk_ = false, page_ = p, focus_ = p == Page::Host ? set.craft : p == Page::Lobby ? 8 : 0, scroll_ = 0.0f; if (world_) world_->hold(p == Page::Host || in_); if (p == Page::Host && world_) world_->setHour(static_cast<float>(set.clock) / 60.0f), flaps_[0] = flaps_[1] = {}; }
     void hourOn();                                      // T: an hour on, if we may
     void go(const std::string& name);                   // (development) a page by its name; "host!", "join!": and starts
     std::string at() const { return "page " + std::to_string(static_cast<int>(page_)) + " tab " + std::to_string(page2_) + " at " + std::to_string(focus_) + " of " + std::to_string(count_) + ", craft " + std::to_string(set.craft) + ", tone " + std::to_string(set.tone) + ", clock " + std::to_string(set.clock); }   // (development)
@@ -52,8 +54,8 @@ public:
     std::string log() const;                            // (development)
 
 private:
-    void host();
-    void join(const std::string& to);
+    void host(bool lobby);
+    void join(const std::string& to, bool lobby);
     void leave(const std::string& why = {});
     void take();                                        // what the server has said
     void news(const std::string& s, mc::Vec4 c);
@@ -69,6 +71,28 @@ private:
     void credits();
     void pause();
     void flight();
+    void lobby();
+    float chooses(float x, float at, float p);          // the aeroplane and its colour: how far down it goes
+    // what is said
+    struct Said { std::string name, text; mc::Vec4 c; double at; bool old; };
+    std::deque<Said> said_;
+    std::vector<Said> quips_;                           // what the computer's pilots say: only at the top, not of the chat
+    void quips();
+    double notedAt_ = 0.0;                              // (the log: how the computer's pilots fare)
+    std::string line_;                                  // what is being written
+    void talks();                                       // the keys of it
+    void talkPanel(float x, float y, float w, float h, bool writes);
+    float newLines(float x, float y);                   // the last of it, at the top, for some seconds: how far down it goes
+    std::vector<std::string> folded(const std::string& s, float size, float w, float first);
+    bool talk_ = false, desk_ = false, toLobby_ = false;
+    // whoever runs the server
+    void desk();
+    bool tick(float x, float y, bool on, bool may = true);
+    std::vector<match::Seat> seats_;
+    std::uint64_t banning_ = 0;
+    bool banBy_[3] = {false, true, false}, dropped_ = false, barred_ = false, shut_ = false;
+    int banFor_ = 1;
+    std::string banName_;
     void flipClock(float x, float y);
     bool alone() const;                                 // our own server, and nobody else on it
     void board(float left = -1.0f, float p = 940.0f, float top = 0.0f, float tall = 0.0f);

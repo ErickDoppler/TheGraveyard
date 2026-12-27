@@ -28,6 +28,7 @@ struct Plane {
     Vec4 moves{0.0f, 0.0f, 0.0f, 0.0f};
     Basis own;                                     // by hand: which way it is, with no up or down to it
     bool loose = false;
+    float faster = 1.0f, boost = 1.0f;             // how much faster than it can it is to be, and is
     Vec3 rates{0.0f, 0.0f, 0.0f};                  // nose up, right wing down, nose right: radians a second
     Basis basis() const { return loose ? own : mc::basisFromYawPitchRoll(yaw, pitch, roll); }
 };
@@ -76,6 +77,7 @@ inline mc::Vec3 flies(Plane& p, const Damage& damage, mc::Vec3 stick, float limb
     using namespace mc;
     Basis& b = p.own;
     const Vec3 at = p.at.f();
+    if (const float was = p.boost; was != p.faster) p.boost += clampf(p.faster - was, -0.25f * dt, 0.25f * dt), p.speed *= p.boost / was;   // (in a second or so)
     const float grip = clampf(p.speed / 40.0f, 0.30f, 1.15f), ease = 1.0f - std::exp(-dt * 5.0f * limbs);
     // What is no longer there no longer steers; and the side that has lost its wing goes down.
     const float lift_ = (damage.lift[0] + damage.lift[1]) * 0.5f, loose_ = clampf((0.62f - damage.tail) * 2.0f, 0.0f, 1.0f);
@@ -102,13 +104,30 @@ inline mc::Vec3 flies(Plane& p, const Damage& damage, mc::Vec3 stick, float limb
     const float slow = std::max(27.0f - p.speed, 0.0f);
     if (slow > 0.0f && b.forward().y > -0.5f && !grounded) roundBy(b, level, -slow * 0.055f * dt);
     const float pull = p.throttle * alive * damage.blades * (0.4f + 0.6f * p.power / std::max(0.55f + 0.75f * p.throttle, 0.1f)), whole_ = 0.72f + 0.28f * lift_;
-    const float want_ = (grounded ? 84.0f * std::max(pull - 0.06f, 0.0f) : lerp(12.0f, 24.0f, std::min(pull * 6.0f, 1.0f)) + 76.0f * pull) * (fast ? 1.6f : 1.0f) * whole_, hold = grounded ? 0.30f : lerp(0.13f, 0.42f, std::min(pull * 4.0f, 1.0f)) / whole_;
-    p.speed = clampf(p.speed + (want_ - p.speed) * hold * dt - 9.81f * 0.80f * b.forward().y * dt - std::abs(p.rates.x) * p.speed * 0.06f * dt - (grounded ? 1.2f * dt : 0.0f), grounded ? 0.0f : 8.0f, 185.0f);
+    const float want_ = (grounded ? 84.0f * std::max(pull - 0.06f, 0.0f) : lerp(12.0f, 24.0f, std::min(pull * 6.0f, 1.0f)) + 76.0f * pull) * (fast ? 1.6f : 1.0f) * whole_ * p.boost, hold = grounded ? 0.30f : lerp(0.13f, 0.42f, std::min(pull * 4.0f, 1.0f)) / whole_;
+    p.speed = clampf(p.speed + (want_ - p.speed) * hold * dt - 9.81f * 0.80f * b.forward().y * dt - std::abs(p.rates.x) * p.speed * 0.06f * dt - (grounded ? 1.2f * dt : 0.0f), grounded ? 0.0f : 8.0f, 185.0f * p.boost);
     // with too little wing it falls
     fall = grounded ? 0.0f : fall * std::exp(-dt * 0.22f) + 9.81f * clampf((0.84f - lift_) / 0.60f, 0.0f, 1.0f) * dt;
     const Vec3 go = b.forward() * (p.speed * dt) - Vec3{0.0f, (grounded ? 0.0f : slow * 0.40f + fall) * dt, 0.0f};
     p.at.add(go);
     return go;
+}
+
+// A flare that flies: about, any way it likes; and at whoever is near enough, until it has stung.
+struct Hornet { Vec3 at, vel, whim{0.0f, 0.0f, 0.0f}; float age = 0.0f, life = 6.0f, next = 0.0f, owed = 0.0f; int by = -1; };
+inline constexpr float kHornetSees = 350.0f, kHornetStings = 5.0f;   // metres; the second besides how far the other one reaches
+inline void buzzes(Hornet& h, const Vec3* prey, Vec3 its, mc::Rng& r, float dt) {
+    h.age += dt;
+    if ((h.next -= dt) <= 0.0f) h.next = r.range(0.10f, 0.32f), h.whim = {r.signedUnit(), r.signedUnit() * 0.8f, r.signedUnit()};
+    Vec3 want = h.whim + h.vel * 0.0035f;
+    float fast = 85.0f;
+    if (prey) {
+        const Vec3 to = *prey - h.at;
+        const float far_ = length(to);
+        want = normalize(to + its * std::min(far_ / 240.0f, 0.8f)) + h.whim * (far_ > 45.0f ? 0.55f : 0.12f), fast = std::max(length(its) * 1.25f + 25.0f, 150.0f);
+    }
+    if (const float l = length(want); l > 1e-3f) h.vel += (want * (fast / l) - h.vel) * (1.0f - std::exp(-dt * (prey ? 3.6f : 2.4f)));
+    h.at += h.vel * dt;
 }
 
 }  // namespace graveyard

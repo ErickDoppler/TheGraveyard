@@ -14,7 +14,7 @@
         Vec3 at{0.0f, 0.0f, 0.0f}, vel{0.0f, 0.0f, 0.0f};
         Basis turn;
         Vec4 moves{0.0f, 0.0f, 0.0f, 0.0f};
-        float throttle = 0.0f, power = 0.0f, spin = 0.0f, turnover = 1.0f, smoked = 0.0f, age = 0.0f;
+        float throttle = 0.0f, power = 0.0f, spin = 0.0f, turnover = 1.0f, smoked = 0.0f, plumed = 0.0f, age = 0.0f;
         std::uint8_t flags = 0, flares = 0;
         int fired = -1, volley = 0;
         Damage damage;
@@ -50,7 +50,8 @@
             sparks(at, o.vel, true), ++struck;
             if (o.damage.shape->jets && length(to) < 700.0f) cry(false);
             int parts[2];
-            for (int k = 0, n = partsMet(cell, own, way_, *o.damage.shape, parts); k < n; ++k) struckOthers.push_back({o.id, static_cast<std::uint8_t>(parts[k]), static_cast<std::uint8_t>(cell)});
+            for (int k = 0, n = partsMet(cell, own, way_, *o.damage.shape, parts); k < n; ++k) struckOthers.push_back({o.id, static_cast<std::uint8_t>(parts[k]), static_cast<std::uint8_t>(cell), s.shell});
+            if (s.shell) { blast(at, 0.45f, o.vel * 0.8f); if (length(to) < 1200.0f) ++booms; }
             return true;
         }
         return false;
@@ -58,14 +59,16 @@
 
     // ---- ours ----
     void endsBy(match::Cause how_) { if (playing && !told_) told_ = true, ended = {true, health.critic, how_}; }
-    void struckBy(int part, int cell, std::uint8_t by) {
+    void struckBy(int part, int cell, std::uint8_t by, bool shell) {
         if (perished || !playing) return;
         const Vec3 v = plane.basis().forward() * plane.speed;
         const bool wasDead = health.pilotDead();
         const int where = std::clamp(cell, 0, biplane::kRegions - 1);
         sparks(plane.at.f() + plane.basis().apply(shape().cells[static_cast<std::size_t>(where)].mid), v, true);
         if (shape().jets && !perished) cry();
-        health.hit(part, cell, by, damage), shaken = std::min(shaken + 0.35f, 1.0f), ++taken;
+        if (shell) health.shell(part, cell, by, damage, static_cast<int>(match::kShellWeight)), shaken = 1.0f, ++booms, blast(plane.at.f() + plane.basis().apply(shape().cells[static_cast<std::size_t>(where)].mid), 0.4f, v * 0.9f);
+        else health.hit(part, cell, by, damage), shaken = std::min(shaken + 0.35f, 1.0f);
+        ++taken;
         broke(v);
         if (!wasDead && health.pilotDead()) pilotLost = true, endsBy(match::Cause::Shot);
     }
@@ -122,12 +125,136 @@
         }
     }
 
+    // ---- what a "?" gives ----
+    match::Power has = match::Power::None;
+    float hawk = 0.0f;                                 // how much of the hawk's eye there is
+    int holds = 0, shells = 0, stabs = 0;              // shots or presses left; so many until now
+    std::vector<match::Use> used;
+    std::vector<int> stung_;
+    void gets(match::Power p, float, int many) {
+        if (has != match::Power::None && p == match::Power::None) ++wanes;
+        if (p != match::Power::None) reload = std::min(reload, 0.1f);
+        has = p, holds = many, plumed = 0.0f;
+        plane.faster = p == match::Power::Speed ? match::kFaster : 1.0f;
+    }
+    void shellFrom(Vec3 muzzle, const Basis& b, Vec3 v, float x, int by) {
+        const Vec3 f = b.forward(), way_ = normalize(f + b.x * (-x * 0.0040f));
+        shots.push_back({muzzle + way_ * 3.0f, v + way_ * (640.0f * match::kShellSpeed), 0.0f, by, true, true});
+        puff({muzzle, v, Vec3{2.4f, 1.25f, 0.45f}, {}, 1.5f, 0.0f, 1.0f, 0.0f, 0.08f, dust.unit(), 0.0f, 0.0f, 1});
+        for (int k = 0; k < 9; ++k) puff({muzzle + any(0.15f), v * 0.85f + f * dust.range(6.0f, 26.0f) + any(3.0f), Vec3{0.66f, 0.63f, 0.60f}, {}, 0.28f, 1.3f, 0.45f, 0.0f, dust.range(0.7f, 1.6f), dust.unit(), 2.4f, -0.4f, 0});
+    }
+    // The heavy smoke: some eight metres of way to a billow, and every one grows until it is four times as wide as an aeroplane. At full speed that is a cone of thirty degrees.
+    struct Billow { Vec3 at, vel; float age = 0.0f, seed = 0.0f; int tone = 0; bool ours = false; float size() const { return 0.7f + kGrown * (1.0f - std::exp(-age * 27.0f / kGrown)); } float much() const { return smoothstep(0.0f, 0.12f, age) * (1.0f - smoothstep(16.0f, kStays, age)); } };
+    static constexpr float kGrown = 21.0f, kStays = 30.0f, kEvery = 8.0f;
+    std::vector<Billow> plumes;
+    float plumed = 0.0f;                               // metres since the last
+    void heavy(Vec3 at, Vec3 v, float dt, float& owed, int tone_, bool ours_) {
+        const float l = length(v);
+        for (owed += l * dt; owed > kEvery; owed -= kEvery) {
+            if (plumes.size() >= 2400) plumes.erase(plumes.begin(), plumes.begin() + 100);
+            const float back = (owed - kEvery) / std::max(l, 1.0f);
+            plumes.push_back({at - v * back, v * 0.10f + any(1.2f), back, dust.unit(), tone_, ours_});
+        }
+    }
+    void plumesDrift(float dt) {
+        hawk += clampf((has == match::Power::Hawk && !perished ? 1.0f : 0.0f) - hawk, -dt * 1.6f, dt * 1.6f);
+        stingLeft = std::max(stingLeft - dt, 0.0f), stingAmount += clampf(smoothstep(0.0f, 0.35f, stingLeft) - stingAmount, -dt * 4.0f, dt * 12.0f);
+        for (Billow& q : plumes) q.age += dt, q.vel = q.vel * std::exp(-dt * 0.8f), q.at += (q.vel + Vec3{1.6f, 0.25f, 0.9f} * std::min(q.age * 0.2f, 1.0f)) * dt;
+        plumes.erase(std::remove_if(plumes.begin(), plumes.end(), [](const Billow& q) { return q.age >= kStays; }), plumes.end());
+    }
+    // How much of a cloud the eye is in, and what that looks like.
+    Vec4 murk(Vec3 eye_, Vec3 sun, Vec3 light, Vec3 low, Vec3 high) const {
+        float much = 0.0f;
+        Vec3 c{0.0f, 0.0f, 0.0f};
+        for (const Billow& q : plumes) {
+            if (q.ours && q.age < 3.0f) continue;      // (our own comes out of us: that is no reason to see nothing, but to come back through it is)
+            const float r = q.size() * 1.15f, d = length(q.at - eye_);
+            if (d >= r) continue;
+            const float in = (1.0f - (d / r) * (d / r)) * q.much() * (q.ours ? smoothstep(3.0f, 5.0f, q.age) : 1.0f);
+            much += in, c += cloudOf(q.tone) * in;
+        }
+        if (much <= 0.0f) return {0.0f, 0.0f, 0.0f, 0.0f};
+        c = c / much, c = Vec3{c.x * (lerp(low, high, 0.5f).x * 0.5f + light.x * 0.20f), c.y * (lerp(low, high, 0.5f).y * 0.5f + light.y * 0.20f), c.z * (lerp(low, high, 0.5f).z * 0.5f + light.z * 0.20f)};
+        (void)sun;
+        const auto film_ = [](float x) { x = std::max(x, 0.0f), x = x * (2.51f * x + 0.03f) / (x * (2.43f * x + 0.59f) + 0.14f); return std::pow(clampf(x, 0.0f, 1.0f), 1.0f / 2.2f); };
+        return {film_(c.x), film_(c.y), film_(c.z), 0.90f * (1.0f - std::exp(-1.5f * much))};
+    }
+    static Vec3 cloudOf(int k) { return lerp(Vec3{0.80f, 0.79f, 0.77f}, match::toneOf(k), 0.22f); }
+    // Two at every press.
+    std::vector<Hornet> hornets;
+    void hornetsFrom(Vec3 at, const Basis& b, Vec3 v, int by) {
+        for (const float x : {-1.0f, 1.0f}) {
+            Hornet h;
+            h.at = at + b.apply({0.35f * x, -0.75f, 0.9f}), h.vel = v * 0.9f + b.x * (x * dust.range(18.0f, 34.0f)) - b.y * dust.range(6.0f, 16.0f), h.life = dust.range(5.4f, 6.4f), h.by = by;
+            hornets.push_back(h);
+        }
+        if (hornets.size() > 200) hornets.erase(hornets.begin(), hornets.begin() + 20);
+    }
+    void hornetsFly(float dt) {
+        if (hornets.empty()) return;
+        std::vector<int> own_ = about;
+        gather(hornets.back().at, 1500.0f);
+        for (std::size_t k = 0; k < hornets.size();) {
+            Hornet& h = hornets[k];
+            const Vec3 was = h.at;
+            // whoever is nearest, and not its own; ours too, when it is somebody else's (whether it has got us, his game says)
+            float least = kHornetSees, reach = 0.0f;
+            Vec3 at, vel;
+            int who = -2;
+            for (const Rival& o : rivals) if (o.on && o.id != h.by) if (const float d = length(o.at - h.at); d < least) least = d, at = o.at, vel = o.vel, who = o.id, reach = o.damage.shape->reach;
+            if (h.by >= 0 && playing && !perished) if (const float d = length(plane.at.f() - h.at); d < least) least = d, at = plane.at.f(), vel = plane.basis().forward() * plane.speed, who = -1, reach = shape().reach;
+            buzzes(h, who > -2 ? &at : nullptr, vel, dust, dt);
+            bool gone = h.age >= h.life;
+            if (who > -2) {
+                const Vec3 to = at - was, go = h.at - was - vel * dt;   // (as the other one sees it come)
+                const float u = clampf(dot(to, go) / std::max(dot(go, go), 1e-6f), 0.0f, 1.0f);
+                if (length(to - go * u) < kHornetStings + reach * 0.35f) {
+                    gone = true;
+                    if (h.by < 0 && who >= 0) stung_.push_back(who);
+                    puff({h.at, vel, Vec3{1.9f, 1.7f, 1.3f}, {}, 5.0f, 0.0f, 0.9f, 0.0f, 0.12f, 0.0f, 0.0f, 0.0f, 1});
+                    for (int j = 0; j < 12; ++j) puff({h.at, vel * 0.85f + any(16.0f), Vec3{2.1f, 1.5f, 0.6f}, {0.05f, 0.0f, 0.0f}, 0.03f, 0.0f, 1.0f, 0.0f, dust.range(0.2f, 0.6f), dust.unit(), 0.9f, 6.0f, 2});
+                }
+            }
+            if (const float g = std::max(groundAt(h.at.x, h.at.z), 0.0f) + 3.0f; h.at.y < g) h.at.y = g, h.vel.y = std::abs(h.vel.y) * 0.7f + 12.0f;
+            if (wall(h.at)) gone = true;
+            for (h.owed += dt * 26.0f; h.owed > 1.0f; h.owed -= 1.0f) {
+                puff({h.at - h.vel * (dust.unit() * dt), h.vel * 0.30f + any(3.0f), Vec3{2.0f, 1.25f, 0.40f}, {0.05f, 0.0f, 0.0f}, 0.03f, 0.0f, 0.9f, 0.0f, dust.range(0.25f, 0.55f), dust.unit(), 0.8f, 7.0f, 2});
+                if (dust.unit() < 0.5f) puff({h.at - h.vel * (dust.unit() * dt), h.vel * 0.08f + any(0.5f), Vec3{0.86f, 0.82f, 0.74f}, {1.0f, 0.0f, 0.0f}, 0.22f, 0.6f, 0.34f, 0.0f, dust.range(1.0f, 1.9f), dust.unit(), 1.4f, -0.3f, 0});
+            }
+            if (gone) hornets.erase(hornets.begin() + static_cast<std::ptrdiff_t>(k)); else ++k;
+        }
+        about.swap(own_);
+    }
+    // Stung: for a second the world is what our blood is. One smooth swell of it: stung again, it stays, and does not flicker.
+    float stingLeft = 0.0f, stingAmount = 0.0f;
+    Vec4 stingNow() const {
+        const Vec3 c = shape().bowl ? Vec3{1.0f, 1.0f, 0.96f} : craft == 5 ? Vec3{0.94f, 0.96f, 1.0f} : shape().jets ? Vec3{0.10f, 0.42f, 1.0f} : Vec3{0.78f, 0.015f, 0.02f};
+        return {c.x, c.y, c.z, stingAmount * (shape().bowl ? 0.55f : 0.93f)};
+    }
+    float stingVeil() const { return shape().bowl || craft == 5 ? 0.93f : shape().jets ? 0.48f : 0.42f; }
+    void powersSeen(const Frame& f, const Sight& sight, const auto& put) const {
+        for (const Hornet& h : hornets) {
+            if (!sight.ball(h.at, 14.0f)) continue;
+            const float in = smoothstep(0.0f, 0.10f, h.age) * (1.0f - smoothstep(h.life - 0.5f, h.life, h.age)), flick = 0.80f + 0.20f * std::sin(h.age * 71.0f + h.life * 40.0f);
+            put(h.at, 1.0f, {}, 1, Vec3{2.1f, 1.45f, 0.55f}, in * flick, 0.0f, 0.0f), put(h.at, 5.0f, {}, 1, Vec3{0.40f, 0.21f, 0.05f}, in * flick * 0.8f, 0.0f, 0.0f);
+        }
+        const auto clears = [&](const Billow& q, float r) {     // our own, new, between us and our aeroplane: a haze, no more
+            if (!q.ours || q.age > 5.0f) return 1.0f;
+            const Vec3 a = f.mid, b = plane.at.f() - a, c = q.at - a;
+            const float off = length(c - b * clampf(dot(c, b) / std::max(dot(b, b), 0.01f), 0.0f, 1.0f)) / r;
+            return std::max(smoothstep(0.02f, 0.4f, q.age) * lerp(0.10f, 1.0f, std::max(smoothstep(0.9f, 1.9f, off), smoothstep(3.0f, 5.0f, q.age))), 0.0f);
+        };
+        for (const Billow& q : plumes) if (const float r = q.size(); sight.ball(q.at, r)) put(q.at, r, {}, 14, cloudOf(q.tone), 0.86f * q.much() * clears(q, r), q.seed, q.age * 0.12f);
+        // with a hawk's eye: each of them with a glow round it, that far off is never less than some pixels
+        if (hawk > 0.01f) for (const Rival& o : rivals) if (o.on) if (const float d = length(o.at - f.mid); d < 9000.0f && sight.ball(o.at, 60.0f)) put(o.at, std::max(o.damage.shape->reach * 1.5f, d * 0.0085f), {}, 1, Vec3{0.34f, 0.165f, 0.045f}, hawk * (1.0f - smoothstep(6500.0f, 9000.0f, d)) * smoothstep(0.0f, 30.0f, d), 0.0f, 0.0f);
+    }
+
     // ---- in the air to pick up ----
-    struct Hung { int id = 0; match::Gift kind = match::Gift::Health; Vec3 at{0.0f, 0.0f, 0.0f}; float age = 0.0f, asked = 0.0f; };
+    struct Hung { int id = 0; match::Gift kind = match::Gift::Health; Vec3 at{0.0f, 0.0f, 0.0f}; float age = 0.0f, asked = 0.0f; Vec3 home{0.0f, 0.0f, 0.0f}, from{0.0f, 0.0f, 0.0f}; bool rises = false; };
     std::vector<Hung> hung;
     std::vector<int> wanted;
     int gifts = 0, giftLast = 0, wanes = 0;
-    static Vec3 giftColour(match::Gift k) { return k == match::Gift::Health ? Vec3{1.00f, 0.16f, 0.13f} : k == match::Gift::Toolbox ? Vec3{1.00f, 0.62f, 0.14f} : Vec3{0.20f, 0.62f, 1.00f}; }
+    static Vec3 giftColour(match::Gift k) { return k == match::Gift::Health ? Vec3{1.00f, 0.16f, 0.13f} : k == match::Gift::Toolbox ? Vec3{1.00f, 0.62f, 0.14f} : k == match::Gift::Shield ? Vec3{0.20f, 0.62f, 1.00f} : Vec3{0.80f, 0.36f, 1.00f}; }
     // Open air: nothing within thirty metres, well over the ground, and nothing but sky above it (a ship's hold is empty too).
     bool openAir(Vec3 p) const { return openAir(p, about, [&](float x, float z) { return groundAt(x, z); }); }
     template <class Ground> bool openAir(Vec3 p, const std::vector<int>& who, const Ground& ground_) const {
@@ -157,6 +284,7 @@
         const Vec3 at = plane.at.f(), back = plane.basis().forward() * (-plane.speed * dt);
         for (Hung& g : hung) {
             g.age += dt, g.asked -= dt;
+            if (g.rises) { const float u = clampf(g.age / 3.5f, 0.0f, 1.0f); g.at = lerp(g.from, g.home, 1.0f - (1.0f - u) * (1.0f - u) * (1.0f - u)), g.rises = u < 1.0f; }
             if (!playing || perished || pilotLost || g.asked > 0.0f || g.age < 0.3f) continue;
             const Vec3 to = g.at - at;
             const float u = clampf(dot(to, back) / std::max(dot(back, back), 1e-6f), 0.0f, 1.0f);
@@ -174,7 +302,8 @@
         ++gifts, giftLast = static_cast<int>(kind);
         if (kind == match::Gift::Health) health.mendPilot(damage);
         else if (kind == match::Gift::Toolbox) health.mendCraft(damage);
-        else health.shield = 10.0f;
+        else if (kind == match::Gift::Shield) health.shield = 10.0f;
+        if (kind == match::Gift::Mystery) return;       // (what is in it, the server says)
         broke(plane.basis().forward() * plane.speed);   // (which of it is torn, anew)
         logMessage("match: picked up %s", kind == match::Gift::Health ? "health" : kind == match::Gift::Toolbox ? "a toolbox" : "a shield");
     }
@@ -186,7 +315,7 @@
             const Vec3 at = g.at + Vec3{0.0f, 0.7f * std::sin(t * 1.1f + own_), 0.0f}, c = giftColour(g.kind);
             // a light one sees from far off, never less than a few pixels of it; near by, the thing itself
             put(at, std::max(11.0f, d * 0.0075f), {}, 1, c * (0.34f + 0.05f * std::sin(t * 2.3f + own_)), in, 0.0f, 0.0f);
-            if (d < 4500.0f) put(at, 5.0f * in, {}, 6 + static_cast<int>(g.kind), c, in * (1.0f - smoothstep(3000.0f, 4500.0f, d)), own_, std::fmod(t * 0.8f + own_, kTau));
+            if (d < 4500.0f) put(at, 5.0f * in, {}, g.kind == match::Gift::Mystery ? 15 : 6 + static_cast<int>(g.kind), c, in * smoothstep(5.4f, 9.0f, d) * (1.0f - smoothstep(3000.0f, 4500.0f, d)), own_, std::fmod(t * 0.8f + own_, kTau));
         }
         // a shield, round whoever has one
         const auto round_ = [&](Vec3 at, float reach, float much) { if (much > 0.01f && length(at - f.mid) > reach * 1.35f && length(at - f.mid) < 4000.0f && sight.ball(at, reach * 1.2f)) put(at, reach * 1.2f, {}, 9, giftColour(match::Gift::Shield), much, 0.0f, std::fmod(t, 100.0f)); };
@@ -219,7 +348,8 @@
         const float want = (0.55f + 0.75f * o.throttle) * (o.damage.engine() ? 1.0f : 0.15f);
         o.turnover += (want - o.turnover) * (1.0f - std::exp(-dt * 2.0f)), o.spin = std::fmod(o.spin + o.turnover * (o.damage.shape->flaps ? 31.0f : 95.0f) * dt, kTau * 100.0f);
         if (length(o.at - camera.f()) < 9000.0f) fume(o.health, o.damage, o.turn, o.at, o.vel, dt, o.fumes);
-        if (!o.ghost && o.flags & match::Place::Smokes) {
+        if (!o.ghost && o.flags & match::Place::Plume) heavy(o.at + o.turn.apply(o.damage.shape->trail), o.vel, dt, o.plumed, o.tone, false);
+        else if (!o.ghost && o.flags & match::Place::Smokes) {
             const float went = length(o.vel) * dt, step = length(o.at - camera.f()) > 2500.0f ? 4.0f : 1.6f;
             const Vec3 f = o.turn.forward();
             for (o.smoked += went; o.smoked > step; o.smoked -= step) puff({o.at + o.turn.apply(o.damage.shape->trail) - f * o.smoked + any(0.12f), o.vel * 0.10f + any(0.7f), trailOf(o.tone), {}, 0.55f * std::sqrt(step / 1.15f), 1.9f, 0.92f, 0.0f, dust.range(10.0f, 15.0f), dust.unit(), 1.4f, -0.25f, 0});
@@ -255,6 +385,11 @@
         for (more = std::min(more, 3); more > 0 && far_ < 7000.0f; --more) {
             ++o.volley;
             const Vec3 fw = o.turn.forward();
+            if (o.flags & match::Place::Shells) {
+                const int h = o.damage.broken(biplane::kGuns + o.volley % 2) ? 1 - o.volley % 2 : o.volley % 2;
+                if (!o.damage.broken(biplane::kGuns + h)) shellFrom(o.at + o.turn.apply(o.damage.shape->muzzle[h]), o.turn, o.vel, h ? 1.0f : -1.0f, id);
+                continue;
+            }
             for (const float x : {-1.0f, 1.0f}) {
                 if (o.damage.broken(biplane::kGuns + (x < 0.0f ? 0 : 1))) continue;
                 const Vec3 muzzle = o.at + o.turn.apply(o.damage.shape->muzzle[x > 0.0f]), way_ = normalize(fw + o.turn.x * (-x * 0.0040f) + any(0.0022f));
@@ -262,7 +397,7 @@
                 puff({muzzle - fw * 0.12f, o.vel, Vec3{2.2f, 1.15f, 0.40f}, {}, dust.range(0.34f, 0.55f), 0.0f, 1.0f, 0.0f, 0.045f, dust.unit(), 0.0f, 0.0f, 1});
             }
         }
-        for (int n = std::min<int>(static_cast<std::uint8_t>(f->flares - o.flares), 3); n > 0; --n) for (const float x : {-1.0f, 1.0f}) flares.push_back({o.at + o.turn.apply({0.35f * x, -0.75f, 0.9f}), o.vel * 0.82f + o.turn.x * (x * dust.range(9.0f, 15.0f)) - o.turn.y * dust.range(6.0f, 11.0f), 0.0f, dust.range(4.6f, 6.0f), dust.unit(), 0.0f});
+        for (int n = std::min<int>(static_cast<std::uint8_t>(f->flares - o.flares), 3); n > 0; --n) if (o.flags & match::Place::Hornets) hornetsFrom(o.at, o.turn, o.vel, id); else for (const float x : {-1.0f, 1.0f}) flares.push_back({o.at + o.turn.apply({0.35f * x, -0.75f, 0.9f}), o.vel * 0.82f + o.turn.x * (x * dust.range(9.0f, 15.0f)) - o.turn.y * dust.range(6.0f, 11.0f), 0.0f, dust.range(4.6f, 6.0f), dust.unit(), 0.0f});
         o.flares = f->flares;
     }
     void rivalStarts(int id) { Rival& o = rivals[static_cast<std::size_t>(id)]; const biplane::Shape* s = o.damage.shape ? o.damage.shape : shapes; o = {}, o.damage.shape = s, o.damage.fresh(); }

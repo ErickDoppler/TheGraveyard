@@ -124,6 +124,32 @@ Hash keyed(const std::string& key, const Bytes& what) {
 void random(void* to, std::size_t n) { BCryptGenRandom(nullptr, static_cast<PUCHAR>(to), static_cast<ULONG>(n), BCRYPT_USE_SYSTEM_PREFERRED_RNG); }
 bool same(const Hash& a, const Hash& b) { unsigned d = 0; for (std::size_t k = 0; k < a.size(); ++k) d |= static_cast<unsigned>(a[k] ^ b[k]); return d == 0; }
 
+std::string tidy(const std::string& s, std::size_t most) {
+    std::string out;
+    for (std::size_t k = 0; k < s.size();) {
+        const auto b = static_cast<unsigned char>(s[k]);
+        const std::size_t n = b < 0x80 ? 1 : b >= 0xC2 && b < 0xE0 ? 2 : b >= 0xE0 && b < 0xF0 ? 3 : b >= 0xF0 && b < 0xF5 ? 4 : 0;
+        std::uint32_t c = n == 1 ? b : n == 2 ? b & 0x1Fu : n == 3 ? b & 0x0Fu : b & 0x07u;
+        bool good = n > 0 && k + n <= s.size();
+        for (std::size_t j = 1; good && j < n; ++j) { const auto e = static_cast<unsigned char>(s[k + j]); good = (e & 0xC0) == 0x80, c = c << 6 | (e & 0x3Fu); }
+        if (!good) { ++k; continue; }
+        const bool bad = c < 32 || (c >= 0x7F && c < 0xA0) || (c >= 0x200B && c <= 0x200F) || (c >= 0x2028 && c <= 0x202E) || (c >= 0x2060 && c <= 0x206F) || c == 0xFEFF || (c >= 0xD800 && c < 0xE000) || c > 0x10FFFF || (n == 3 && c < 0x800) || (n == 4 && c < 0x10000);
+        if (!bad) { if (out.size() + n > most) break; if (c != ' ' || (!out.empty() && out.back() != ' ')) out.append(s, k, n); }
+        k += n;
+    }
+    while (!out.empty() && out.back() == ' ') out.pop_back();
+    return out;
+}
+std::string lower(const std::string& s) {
+    std::wstring w(s.size() + 1, L'\0');
+    w.resize(static_cast<std::size_t>(std::max(MultiByteToWideChar(CP_UTF8, 0, s.data(), static_cast<int>(s.size()), w.data(), static_cast<int>(w.size())), 0)));
+    CharLowerBuffW(w.data(), static_cast<DWORD>(w.size()));
+    w.erase(std::remove(w.begin(), w.end(), L' '), w.end());
+    std::string out(w.size() * 3 + 1, '\0');
+    out.resize(static_cast<std::size_t>(std::max(WideCharToMultiByte(CP_UTF8, 0, w.data(), static_cast<int>(w.size()), out.data(), static_cast<int>(out.size()), nullptr, nullptr), 0)));
+    return out;
+}
+
 std::vector<Bytes> Channel::packets(double now) {
     std::vector<Bytes> out;
     Writer w;

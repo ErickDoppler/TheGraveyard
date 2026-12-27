@@ -34,14 +34,33 @@ They differ in looks and in where they can be hit. Speed, guns and agility are t
 - **START THE GAME** runs a server inside your game and takes you into it. Port (UDP 27960 unless you change it), password and
   the number of kills that wins are under **SETTINGS**.
 - **JOIN THE GAME** asks for the address of whoever started it: `192.168.x.x` on the same network, the public address over the Internet.
+- **LOBBY FIRST** goes to a room where one can talk, see who is there and choose an aeroplane before flying. The pause menu leads back to it.
 - **Over the Internet** the host's game asks the router to open the port (UPnP) and closes it afterwards. If the router does not do that, it says what
   to do by hand. Windows may ask whether the program may use the network: allow it.
 
-It is made for friends: the server checks what it is told, but does not stop somebody who rewrites the program.
+- Everybody needs the same version of the game as the server; another one is not let in, and is told why.
+
+**Talk.** F4 opens the chat, in the air as well: the aeroplane then levels out and flies by itself, round what is in its way, until the line is sent. What is said
+stands at the top of the picture, beside the leaderboard, and in the lobby.
+
+**Your own server.** F2 lists everybody who is there: mute, kick, ban. A ban goes by address, by ID or by name, for a minute, an hour, a day or for good.
+Ten kicks are a ban. SETTINGS, SERVER has the rest: name, greeting, how many people, computer pilots from the start, the longest delay.
+
+**The dedicated server**, `GraveyardServer.exe`, runs without the game and without a graphics card, in a small window: players, bans, chat and log, and all settings.
+`--start` starts it at once, `--settings file` lets several run on one computer. It takes some 300 MB of memory (for a moment 1 GB while it starts).
+
+**The ID** tells the server's owner one computer from another. It is a signature key made out of the number that Windows gave itself when it was installed: new memory, graphics card
+or processor do not change it, a new Windows does. The number itself never leaves the computer, and other players do not see the ID. Two honest limits: the
+program is open source, so somebody able to rewrite it can also make up an ID (there are bans by address and by name, and a password), and computers whose
+Windows was copied from one image can have the same one.
+
+The server checks what it is told, power-ups included: nobody has one that the server has not given. Somebody who rewrites the program can still aim better than a person.
 
 **Computer pilots.** On your own server F5 brings one, F6 sends one away. They come in any aeroplane and any colour, and look like everybody else, on the
 leaderboard too. SETTINGS, GAME says how good they are: EASY, NORMAL, HARD or INSANE. They fly the same aeroplanes by the same rules, are hurt the same, and
 see an enemy only as late as a person would (0.8, 0.4, 0.34 and 0.28 seconds). EASY turns with 3 G at most, NORMAL with 4, HARD with 6, INSANE with 10. If the server is full and a person wants in, one of them leaves.
+They also talk: they mock whom they shoot down, rage when they are shot down, and curse the weather when they fly into a wreck. Each of the six has a manner of its own, and
+235 lines. It stands at the top of the picture, not in the chat; SETTINGS, GAME turns it off.
 
 ## The fight
 
@@ -53,7 +72,8 @@ see an enemy only as late as a person would (0.8, 0.4, 0.34 and 0.28 seconds). E
 - Shoot one of a flock and all of it comes for you. Everybody sees the same flocks, how many are left of each and whom they are after.
 - A pilot who is hit bleeds to death in five minutes. The Shoal's bowl shatters at the fourth hole.
 - The kill goes to whoever did the critical damage, however the end comes. Who crashes unhelped loses one.
-- Between two players who are near each other something appears once a minute: **health**, a **toolbox** (every damage one step back) or a **shield** (half of all hits, ten seconds).
+- Every half a minute something appears between two players who are near each other, at least 30 m to the side of the line from one to the other. By turns it is one of **health**, a **toolbox** (every damage one step back) or a **shield** (half of all hits, ten seconds), and a glowing **?**.
+- What is in a **?** nobody tells you: find out. Another one takes the place of the last. If you are lost while it works, it flies up from there, as good as new, for whoever comes first.
 - From 10 to 30 km a small triangle marks an enemy; nearer, only arrows at the edge say where to turn. **J** shows everybody on the map.
 
 | | |
@@ -84,6 +104,8 @@ And in both:
 | 1 | from outside, or from the pilot's seat |
 | Wheel | outside: how near the camera is; in the seat: zoom |
 | J, Tab | the map, the leaderboard |
+| F4 | write to the others |
+| F2 | your own server: who is there, mute, kick, ban |
 | T | an hour on (your own server, nobody else there yet) |
 | V, R | headset on and off; sit straight ahead again |
 | N | sound on and off |
@@ -94,14 +116,16 @@ And in both:
 ## Build
 
 Double-click `build.cmd`. It uses `g++`, CMake and Ninja from your `PATH`; whatever is missing is downloaded to `%TEMP%\TheGraveyard-tools`
-(SHA-256 checked, nothing is installed). CMake fetches the SDL3 source. The result is `build\TheGraveyard.exe`.
+(SHA-256 checked, nothing is installed). CMake fetches the SDL3 source. The result is `build\TheGraveyard.exe` and `build\GraveyardServer.exe`.
 
 `build\matchtest.exe` tries the server, the network and the rules without a window, `build\landtest.exe` the land.
 
 | Folder | |
 |---|---|
 | `src/game` | menu, settings, the match, its rules and its server |
-| `src/net` | the network, and asking the router |
+| `src/server` | the dedicated server's window |
+| `src/game/voices` | what the computer pilots say: plain text, one file for each of the six |
+| `src/net` | the network, the ID, and asking the router |
 | `src/saver` | the program (`main.cpp`), the world and its flight (`world.cpp`), the other players (`rivals.inc`), the aeroplanes and their pilots (`biplane.cpp`, `crafts.cpp`), damage, dolls |
 | `src/world` | the wrecks, the coast, the desert and the mountains |
 | `src/dsp`, `src/spatial`, `src/cli` | the sound: [biplane](docs/SOUND-README.md), [living flyer](docs/BIOJET-README.md), [dragonfly](docs/ORNITHOPTER-README.md) |

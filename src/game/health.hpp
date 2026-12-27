@@ -75,6 +75,20 @@ struct Health {
         return d.lost.size() > before || hits[Fuselage] >= 10 || (!wasDead && pilotDead());
     }
     // The same in the cells one sees; broken when it has had its last.
+    // A shell: ten bullets at one place. What the part it met cannot take goes on into what is behind it: the wing toward the hull, and the hull.
+    bool shell(int part, int cell, std::uint8_t by, Damage& d, int weight) {
+        using namespace biplane;
+        bool much = false;
+        for (int n = 0; n < weight && !perished && !pilotDead(); ++n) {
+            for (int k = 0; k < 8 && part < Parts && part != Fuselage && hits[part] >= most(part, *d.shape); ++k) {
+                const int out = winged(part) ? (part < Tail ? part : part - Third) % 7 : 0;
+                if (out > 0) --part, cell = wingCell(bank(part), (out - 1) * 3 + 1); else part = Fuselage;
+            }
+            if (part == Fuselage && !(cell >= kHull && cell < kWheels && d.on(cell))) for (int k = 0; k < 12; ++k) if (d.on(kHull + (n * 5 + k) % 12)) { cell = kHull + (n * 5 + k) % 12; break; }
+            much = hit(part, cell >= 0 && cell < kRegions && d.on(cell) ? cell : -1, by, d) || much;
+        }
+        return much;
+    }
     void show(int part, int cell, Damage& d) const {
         using namespace biplane;
         const bool broken = hits[part] >= most(part, *d.shape);

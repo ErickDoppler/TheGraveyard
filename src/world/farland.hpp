@@ -32,6 +32,7 @@ public:
     ~Sheets();
     void raise(std::uint64_t seed);                 // another land; the old one stays until the new one is there
     std::uint64_t seed() const { return seed_; }
+    void only(std::uint64_t seed) { seed_ = wanted_ = seed; }   // which land it is, and no sheets of it: for who draws nothing
     bool raised(std::uint64_t seed) const { return on_ && !next_.valid() && seed_ == seed; }
     bool on() const { return on_; }
     bool asked() const { return on_ || next_.valid(); }

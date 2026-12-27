@@ -53,9 +53,26 @@ The menu stands on the left, its lines one under the other; the leaderboard on t
 
 ## In the air to pick up
 
-Once a minute, half way between two players who are within 5 km of each other, never inside anything. They stay until somebody takes them or the match ends.
+Between two players who are within 5 km of each other, 30 to 90 m to the side of the line from one to the other (who chases somebody has nothing by just flying on), never inside
+anything. They stay until somebody takes them or the match ends. The first set and the second take turns, thirty seconds apart.
+
+The first set:
 Health (20 %) mends the pilot. Toolbox (30 %) takes every damaged part one step back. Shield (50 %) takes half of the hits for 10 seconds.
-The server chooses the pair, the kind and the middle; every game moves it to the nearest open air by the same rule, so all have it in the same place. One minute is for the whole match, not for each pair; if no two are near enough when it is due, it comes as soon as two are.
+The server chooses the pair, the kind and the middle; every game moves it to the nearest open air by the same rule, so all have it in the same place. The time is for the whole match, not for each pair; if no two are near enough when it is due, it comes as soon as two are.
+
+The second set is a glowing "?". Nobody is told what was in it, the HUD shows only that something works. A new one takes the place of the last. Who is lost while it works: it flies up
+from there, of the same kind and full again.
+
+| In it | What it does |
+|---|---|
+| Hawk's eye | 60 s: the world loses its colours, enemies glow like a filament, through smoke too |
+| Speed | 30 s: 30 % faster |
+| Rapid fire | 60 s: half as many shots again |
+| Cannon | 20 shells, two a second, 70 % of a bullet's speed, ten times its damage, a trail of smoke |
+| Fire hornets | The next 20 flares: hornets that look for an enemy within 350 m. A sting takes the sight for a second: red, for the octopus blue, for the spider white, for the fish a flash |
+| Smoke canister | 20 s of smoke: a cone of thirty degrees that grows to four times the aeroplane and stays for 30 s. Computer pilots do not see through it either |
+
+The server gives them, counts time and shots, and passes on only shells and stings of whoever has them. The computer's pilots use all of them.
 
 ## The flyers
 
@@ -76,6 +93,26 @@ The server has it, for everybody. It begins at what the flip clock says on START
 - The password never travels: the server sends a number, the client answers with a keyed hash (HMAC-SHA-256) of it.
 - Every game flies its own aeroplane and keeps its own damage; the shooter's game says what it hit. The server passes hits on after checking them (alive, near enough,
   not more often than the guns can fire), chooses where one starts, and keeps the score. It is fair among friends; it does not stop somebody who rewrites the program.
+- The version travels with the first word. The server lets in only its own.
+
+### The ID
+
+What was looked at, and why it is the installation's number:
+
+| Marker | Why not |
+|---|---|
+| Processor, board, disks, network card | They change with every new part, and all but the first are easily made up |
+| TPM or firmware key | Tied to the processor or the board: a new one frees the banned, a second-hand one brings somebody else's ban. It is also the same for every program, so it can follow a person about |
+| MachineGuid in the registry | One line to edit |
+| **The machine SID** | Made when Windows is installed, and nobody changes it on a running system without breaking the system. New memory, graphics card and processor leave it alone |
+
+The SID is hashed (with this game's own name in it) into the seed of an Ed25519 key; the public key's hash is the ID. The client signs the server's fresh number, so an ID that was seen
+cannot be used by somebody else. The SID is never sent, and the ID says nothing about it. Only the server's owner sees the ID, in its short form.
+Limits: whoever rewrites the program can make up a seed; copied Windows images share a SID.
+
+### The dedicated server
+
+The same server and pilots in a window of plain Windows (`src/server`). It lays out the wrecks (the pilots and the power-ups need to know where walls are) but keeps none of what is only for drawing.
 
 ## Stages
 
@@ -107,6 +144,23 @@ target, how steady the hand is, how many G a turn may have (`force`: 3, 4, 6, 10
 the wings until the pull goes straight to where it wants to be. At the very end of the sky and of the coast the air turns everybody, limit or not. How each shoots is drawn by lot: past the aim,
 at the middle, wildly, only from near, or first to frighten. They do not shoot at the wild flyers and fly through them unhurt.
 `matchtest pilots` flies them against each other without the network, `matchtest bots` over it.
+
+### What they say
+
+Seven occasions: it has shot somebody down, was shot down, has done it to itself; is about to shoot, runs for its life, was hit, has got a bird. The lines are in `src/game/voices/*.inc`, one file
+for each kind of pilot (45, 45, 45, 28, 28, 24, 20 of them), `%s` is the other one's name. Every game has them, so only numbers travel (`kQuip`), and the server takes them only from its own pilots.
+No line comes again before all of its kind have been said. Whom it concerns always hears what is about the score; the cries of a fight are for who is within 2 km, and one now and then from further off.
+
+| Who | Manner |
+|---|---|
+| The Horned One | An old mountain devil with an officer's honour: bells, coal, hooves, winter |
+| The Octopus | A corsair captain from the deep: three hearts, blue blood, eight arms |
+| The Shoal | A commune that votes on everything, and fears gulls |
+| The Cloud | English weather: polite, understated, a thunderstorm underneath |
+| The Snake | A serpent of the river temples: riddles, curses, tombs |
+| The Rider | A spider from the frontier, and its dragonfly |
+
+The birds are there for them too now: a bullet or a wing of theirs kills one, and it costs them what it costs a player. (The birds make way for a person but not for them.)
 
 ### The far land
 

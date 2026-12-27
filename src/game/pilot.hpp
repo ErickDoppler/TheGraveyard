@@ -37,19 +37,26 @@ struct Contact {                                        // somebody else, as eve
     const graveyard::Damage* damage = nullptr;
     int craft = 0;
     bool hurt = false;                                  // it smokes, burns or bleeds
+    bool plumes = false;                                // it lays a heavy cloud
 };
 struct Hanging { int id = 0; match::Gift kind = match::Gift::Health; mc::Vec3 at{0.0f, 0.0f, 0.0f}; };
 
+struct Cloud { mc::Vec3 at; float size; };               // nobody sees through these
+
 class Pilot {
 public:
-    struct Hit { std::uint8_t who, part, cell; };
+    struct Hit { std::uint8_t who, part, cell; bool shell = false; };
     void is(graveyard::Air& air, int craft, int skill, std::uint64_t seed);
     void skill(int k) { skill_ = k; }
     void manner(Manner m) { manner_ = m; }              // (development)
     void begin(float x, float z);                       // a whole aeroplane, near there
     void step(float dt, double now, const std::vector<Contact>& others, const std::vector<Hanging>& gifts, bool truce);   // others: by their number
-    void struck(int part, int cell, std::uint8_t by, double now);   // one of theirs has hit it
+    void struck(int part, int cell, std::uint8_t by, double now, bool shell = false);   // one of theirs has hit it
     void has(match::Gift kind);                         // the server says: it is ours
+    void power(match::Power p, int many);               // and this was in the "?"; None: it is over
+    void stung(double now);                             // a hornet has got it: for a second it sees nothing
+    void clouds(const std::vector<Cloud>* these) { clouds_ = these; }
+    void birds(const std::vector<graveyard::Bird>* these) { birds_ = these; }
     void gone(int who);                                 // that one is lost, or has left
 
     // what has come of it
@@ -57,6 +64,10 @@ public:
     bool over(std::uint8_t& by, match::Cause& how) const { by = by_, how = how_; return over_; }
     std::vector<Hit> hits;                              // what its bullets have met: to be taken away
     std::vector<int> wants;                             // gifts it flies through: the same
+    std::vector<match::Use> uses;                       // shells and hornets that have left it: the same
+    std::vector<int> stings;                            // whom its hornets have got: the same
+    struct Bagged { graveyard::Bird is; bool shot; };
+    std::vector<Bagged> bagged;                         // the birds it has shot or flown into: the same
     match::Place place() const;
     const graveyard::Plane& plane() const { return p_; }
     const graveyard::Damage& damage() const { return damage_; }
@@ -64,6 +75,8 @@ public:
     int craft() const { return craft_; }
     Manner manner() const { return manner_; }
     int target() const { return target_; }
+    int flees() const { return from_; }                 // from whom
+    bool shooting() const { return !bullets_.empty(); }
     enum class Does : std::uint8_t { Roams, Chases, Shoots, Breaks, Evades, Hides, Fetches };
     Does does() const { return does_; }
     float room() const { return room_; }                // (development) metres before its nose
@@ -77,6 +90,9 @@ private:
     const Look* ago(int who, double t) const;           // how it was then; nothing, if it was not to be seen yet
     float reacts();                                     // this time
     bool clearTo(Vec3 a, Vec3 b);                       // no wreck and no hill between
+    bool sees(Vec3 a, Vec3 b);                          // nor a cloud
+    void hornets(float dt, const std::vector<Contact>& others);
+    float bullet() const;                               // how fast what it shoots goes
     float freeWay(Vec3 way, float most, bool careful);  // metres
     void think(double now, const std::vector<Contact>& others, const std::vector<Hanging>& gifts, bool truce);
     void choose(double now, const std::vector<Contact>& others);
@@ -89,6 +105,8 @@ private:
     void burst();
     void guns(float dt, const std::vector<Contact>& others, bool fire);
     void touch(float dt, Vec3 v);
+    void rams(float dt, Vec3 v);                        // the birds
+    bool bag(const graveyard::Bird& b, bool shot);
     void ends(match::Cause how, const char* to);
 
     graveyard::Air* air_ = nullptr;
@@ -133,11 +151,17 @@ private:
     double turnedUntil_ = -1.0, checked_ = -1.0;
     float room_ = 1e9f;                                 // before the nose
 
-    struct Bullet { Vec3 at, vel; float age; };
+    struct Bullet { Vec3 at, vel; float age; bool shell = false; };
     std::vector<Bullet> bullets_;
     std::vector<int> bulletsNear_;
     float reload_ = 0.0f;
     int fired_ = 0, thrown_ = 0, flares_ = 0;
+    match::Power power_ = match::Power::None;
+    int holds_ = 0;
+    double blindUntil_ = -1.0, pressAt_ = 0.0;
+    std::vector<graveyard::Hornet> hornets_;
+    const std::vector<Cloud>* clouds_ = nullptr;
+    const std::vector<graveyard::Bird>* birds_ = nullptr;
     double flareAt_ = 0.0;
 };
 

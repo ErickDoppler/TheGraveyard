@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.25)
-project(TheGraveyard VERSION 0.3.0 LANGUAGES C CXX)
+project(TheGraveyard VERSION 0.4.0 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -57,15 +57,15 @@ set_target_properties(orni_cli PROPERTIES CXX_STANDARD 17)
 target_compile_definitions(orni_cli PRIVATE ORNI_LIVE)
 target_link_libraries(orni_cli PRIVATE ornithopter SDL3::SDL3-static -static)
 
-add_executable(TheGraveyard WIN32
-  src/saver/main.cpp
+# What the game and the dedicated server have in common.
+add_library(yard OBJECT
   src/net/net.cpp
+  src/net/identity.cpp
   src/net/router.cpp
   src/game/match.cpp
   src/game/settings.cpp
-  src/game/ui.cpp
-  src/game/game.cpp
   src/game/bots.cpp
+  src/game/voices.cpp
   src/game/pilot.cpp
   src/saver/world.cpp
   src/saver/biplane.cpp
@@ -77,20 +77,39 @@ add_executable(TheGraveyard WIN32
   src/world/shipwrecks.cpp
   src/world/shipwrecks2.cpp
   src/world/simpler.cpp
-  src/vr/vr.cpp
-  src/render/textpage.cpp
   src/core/log.cpp
   src/core/paths.cpp
   src/core/profiler.cpp
   src/core/jobs.cpp
-  src/gfx/gl.cpp
+  src/gfx/gl.cpp)
+target_include_directories(yard PUBLIC src src/saver third_party)
+target_compile_definitions(yard PRIVATE MC_VERSION="${PROJECT_VERSION}" MC_PROFILER=0 MC_DEBUG_FEATURES=0 UNICODE _UNICODE WIN32_LEAN_AND_MEAN)
+target_compile_options(yard PRIVATE -Wall -Wextra -Wno-unused-parameter)
+target_link_libraries(yard PRIVATE aerosynth ornithopter biojet SDL3::SDL3)
+
+add_executable(TheGraveyard WIN32
+  src/saver/main.cpp
+  src/game/ui.cpp
+  src/game/game.cpp
+  src/vr/vr.cpp
+  src/render/textpage.cpp
   res/graveyard.rc)
 target_include_directories(TheGraveyard PRIVATE src src/saver third_party)
+set_source_files_properties(src/game/match.cpp PROPERTIES COMPILE_DEFINITIONS GRAVEYARD_VERSION="${PROJECT_VERSION}")
 target_compile_definitions(TheGraveyard PRIVATE MC_VERSION="${PROJECT_VERSION}" MC_PROFILER=0 MC_DEBUG_FEATURES=0
   UNICODE _UNICODE WIN32_LEAN_AND_MEAN)
 target_compile_options(TheGraveyard PRIVATE -Wall -Wextra -Wno-unused-parameter)
-target_link_libraries(TheGraveyard PRIVATE aerosynth ornithopter biojet SDL3::SDL3 opengl32 gdi32 user32 advapi32 shell32 ws2_32 bcrypt)
+target_link_libraries(TheGraveyard PRIVATE yard aerosynth ornithopter biojet SDL3::SDL3 opengl32 gdi32 user32 advapi32 shell32 ws2_32 bcrypt)
 target_link_options(TheGraveyard PRIVATE -static -static-libgcc -static-libstdc++ $<$<CONFIG:Release>:-s>
+  -Wl,--dynamicbase -Wl,--nxcompat -Wl,--high-entropy-va -Wl,--insert-timestamp)
+
+# The dedicated server: the same server and the same computer pilots without the game, with a window of plain Windows; it draws nothing and needs no graphics card.
+add_executable(GraveyardServer WIN32 src/server/main.cpp res/server.rc)
+target_compile_definitions(GraveyardServer PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
+target_link_options(GraveyardServer PRIVATE -municode)
+target_compile_options(GraveyardServer PRIVATE -municode -Wall -Wextra -Wno-unused-parameter)
+target_link_libraries(GraveyardServer PRIVATE yard aerosynth ornithopter biojet SDL3::SDL3 opengl32 winmm comctl32 gdi32 user32 advapi32 shell32 ws2_32 bcrypt)
+target_link_options(GraveyardServer PRIVATE -static -static-libgcc -static-libstdc++ $<$<CONFIG:Release>:-s>
   -Wl,--dynamicbase -Wl,--nxcompat -Wl,--high-entropy-va -Wl,--insert-timestamp)
 
 # The server, the wire and the rules, tried without a window.
@@ -98,8 +117,8 @@ add_executable(landtest src/world/landtest.cpp src/world/farland.cpp src/world/g
 target_include_directories(landtest PRIVATE src)
 target_compile_options(landtest PRIVATE -Wall -Wextra)
 target_link_options(landtest PRIVATE -static)
-add_executable(matchtest src/game/matchtest.cpp src/game/bots.cpp src/game/pilot.cpp src/game/match.cpp src/net/net.cpp src/saver/biplane.cpp src/saver/crafts.cpp)
+add_executable(matchtest src/game/matchtest.cpp src/game/bots.cpp src/game/voices.cpp src/game/pilot.cpp src/game/match.cpp src/net/net.cpp src/net/identity.cpp src/saver/biplane.cpp src/saver/crafts.cpp)
 target_include_directories(matchtest PRIVATE src src/saver)
 target_compile_options(matchtest PRIVATE -Wall -Wextra)
-target_link_libraries(matchtest PRIVATE ws2_32 bcrypt)
+target_link_libraries(matchtest PRIVATE ws2_32 bcrypt advapi32)
 target_link_options(matchtest PRIVATE -static)

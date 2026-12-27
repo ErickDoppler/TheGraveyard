@@ -1,8 +1,12 @@
 // Tries the wire, the server and the rules, without a window: matchtest
 #include <map>
+#include <algorithm>
 #include <chrono>
 #include <cstdio>
+#include <cstdlib>
+#include <functional>
 #include <memory>
+#include <set>
 #include <thread>
 
 #include "bots.hpp"
@@ -251,10 +255,16 @@ static void gifts() {
     step(1.0);
     OK(hung.empty(), "none while two are 9 km apart (%zu)", hung.size());
     apart = 3000.0f, step(0.4), hung.clear(), step(6.5);
-    int half = 0, many[3] = {};
-    for (const Seen& s : hung) half += std::abs(s.at.x - 1500.0f) < 1.0f && std::abs(s.at.y - 400.0f) < 1.0f, ++many[static_cast<int>(s.kind)];
-    OK(hung.size() > 200 && half == static_cast<int>(hung.size()), "3 km apart: each half way between them (%d of %zu), and no more than 250 at once", half, hung.size());
-    const auto fair = [&](int k, double p) { const double n = static_cast<double>(hung.size()); return std::abs(many[k] - n * p) < 4.0 * std::sqrt(n * p * (1.0 - p)); };   // (they are drawn by lot: only what chance would hardly ever do is wrong)
+    int half = 0, turns = 0, left = 0, many[4] = {};
+    for (std::size_t k = 0; k < hung.size(); ++k) {
+        const Seen& s = hung[k];
+        const float aside = std::abs(s.at.z - 100.0f);
+        half += std::abs(s.at.x - 1500.0f) < 1.0f && std::abs(s.at.y - 400.0f) < 1.0f && aside >= 30.0f && aside <= 90.0f, ++many[static_cast<int>(s.kind)], left += s.at.z < 100.0f;
+        turns += k == 0 || (s.kind == Gift::Mystery) != (hung[k - 1].kind == Gift::Mystery);
+    }
+    OK(hung.size() > 200 && half == static_cast<int>(hung.size()), "3 km apart: each half way between them, 30 to 90 m beside the line (%d of %zu), and no more than 250 at once", half, hung.size());
+    OK(turns == static_cast<int>(hung.size()) && left > 60 && left < static_cast<int>(hung.size()) - 60, "one of the three and a \"?\" turn about; on either side of the line (%d of %zu to the left)", left, hung.size());
+    const auto fair = [&](int k, double p) { const double n = static_cast<double>(hung.size()) - many[3]; return std::abs(many[k] - n * p) < 4.0 * std::sqrt(n * p * (1.0 - p)); };   // (they are drawn by lot: only what chance would hardly ever do is wrong)
     OK(fair(0, 0.2) && fair(1, 0.3) && fair(2, 0.5), "%d health, %d toolboxes, %d shields", many[0], many[1], many[2]);
     lateHung.clear(), late.join(at, "Late", 0, 0, ""), step(1.0);
     OK(lateHung.size() >= 250, "who comes later is told of all that hang there (%zu)", lateHung.size());
@@ -264,6 +274,236 @@ static void gifts() {
     a.leave(), b.leave(), late.leave(), server.stop();
 }
 
+// Who somebody is, which version he has, and who may not come.
+static void rights() {
+    const auto hex = [](const char* s) { net::Bytes b; for (; *s; s += 2) { const char t[3] = {s[0], s[1], 0}; b.push_back(static_cast<std::uint8_t>(std::strtoul(t, nullptr, 16))); } return b; };
+    struct Sample { const char *seed, *key, *what, *signature; };
+    const Sample all[] = {   // (RFC 8032, 7.1)
+        {"9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60", "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a", "", "e5564300c360ac729086e2cc806e828a84877f1eb8e5d974d873e065224901555fb8821590a33bacc61e39701cf9b46bd25bf5f0595bbe24655141438e7a100b"},
+        {"4ccd089b28ff96da9db6c346ec114e0f5b8a319f35aba624da8cf6ed4fb8a6fb", "3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c", "72", "92a009a9f0d4cab8720e820b5f642540a2b27b5416503f8fb3762223ebdb69da085ac1e43e15996e458f3613d0f11d8c387b2eaeb4302aeeb00d291612bb0c00"}};
+    for (const Sample& s : all) {
+        net::Seed seed;
+        const net::Bytes a = hex(s.seed), k = hex(s.key), g = hex(s.signature);
+        net::Bytes what = hex(s.what);
+        std::copy(a.begin(), a.end(), seed.begin());
+        const net::Key key = net::keyOf(seed);
+        net::Signature is = net::signs(seed, what);
+        const bool right = std::equal(k.begin(), k.end(), key.begin()) && std::equal(g.begin(), g.end(), is.begin()), good = net::signedBy(key, what, is);
+        what.push_back(1);
+        const bool other = net::signedBy(key, what, is);
+        what.pop_back(), is[7] ^= 4;
+        OK(right && good && !other && !net::signedBy(key, what, is), "the signature is the one the standard gives; of other words, or with one bit changed, it is refused");
+    }
+    const net::Identity& me = net::thisComputer();
+    OK(me.key != net::Key{} && &me == &net::thisComputer(), "this computer has an ID (%s, not the installation's own number)", "it is not shown here");
+    { net::Id id; OK(net::idFrom(net::textOf(net::idOf(me.key)), id) && id == net::idOf(me.key), "and it reads back from a file as it was"); }
+    OK(net::tidy("  a\tb\x01  \xE2\x80\xAE" "c\xFF\xD0\x96 ", 64) == "ab c\xD0\x96" && net::tidy("\xD0\x96\xD0\x96\xD0\x96", 5) == "\xD0\x96\xD0\x96", "what others write is cleaned before it is shown");
+
+    const char* const file = "matchtest-bans.txt";
+    std::remove(file);
+    Rules rules;
+    rules.port = 27990, rules.password = "rust", rules.bans = file, rules.kicksToBan = 3, rules.most = 4, rules.perComputer = 2, rules.name = "The Yard", rules.greeting = "Be nice";
+    Server server;
+    OK(server.start(rules), "a server that knows whom it does not want");
+    net::Address at;
+    net::resolve("127.0.0.1", 27990, at);
+    const auto of = [](int n) { net::Seed s{}; s[0] = static_cast<std::uint8_t>(n), s[9] = 77; return net::Identity::of(s); };
+    const net::Identity ids[4] = {of(1), of(2), of(3), of(4)};
+    Client host, anna, ben, cleo;
+    std::map<const Client*, std::vector<Told>> heard;
+    const auto wait = [&](double most, const std::function<bool()>& until) {
+        for (const double end = now() + most; now() < end;) {
+            for (Client* c : {&host, &anna, &ben, &cleo}) { c->tick(now()); for (; !c->told.empty(); c->told.pop_front()) heard[c].push_back(c->told.front()); }
+            if (until()) return true;
+            std::this_thread::sleep_for(std::chrono::milliseconds(3));
+        }
+        return until();
+    };
+    const auto in = [&](Client& c) { return wait(3.0, [&] { return c.is() != Client::Is::Joining; }) && c.is() == Client::Is::In; };
+    const auto refused = [&](Client& c) { return wait(3.0, [&] { return c.is() == Client::Is::Failed; }); };
+    host.as(ids[0]), host.join(at, "Host", 0, 0, "rust"), server.host(host.own());
+    OK(in(host) && host.serverName() == "The Yard" && host.greeting() == "Be nice", "whoever runs it is there; the server says its name and greets");
+    anna.as(ids[1]), anna.says = "0.3.9", anna.join(at, "Anna", 0, 0, "rust");
+    OK(refused(anna) && anna.why().find("0.3.9") != std::string::npos && anna.why().find(version()) != std::string::npos, "another version: %s", anna.why().c_str());
+    anna.says = version();
+    {   // one of the old programs, that knows nothing of all this
+        net::Socket old;
+        old.open(0);
+        net::Writer w;
+        w.put(net::kMagic), w.put(std::uint32_t{0}), w.put(static_cast<std::uint8_t>(kHello)), w.text("Old", 24), w.put(std::uint8_t{0}), w.put(std::uint8_t{0}), w.to.resize(140), old.send(at, w.to);
+        std::uint8_t b[512];
+        net::Address from;
+        int n = -1;
+        for (int k = 0; k < 100 && n < 0; ++k) old.wait(10), n = old.receive(from, b, sizeof b);
+        net::Reader r(b, static_cast<std::size_t>(std::max(n, 0)));
+        r.get<std::uint32_t>(), r.get<std::uint32_t>();
+        const auto kind = r.get<std::uint8_t>();
+        const std::string why = r.text(120);
+        OK(kind == kRefused && why.find("older") != std::string::npos, "a program from before 0.4.0 is told: %s", why.c_str());
+    }
+    {   // and an old server, that only knows the old question
+        net::Socket old;
+        old.open(27989);
+        net::Address there;
+        net::resolve("127.0.0.1", 27989, there), ben.as(ids[2]), ben.join(there, "Ben", 0, 0, "");
+        const bool told_ = wait(5.0, [&] {
+            std::uint8_t b[512];
+            net::Address from;
+            for (int n; (n = old.receive(from, b, sizeof b)) >= 0;) if (n > 8 && b[8] == kHello) { net::Writer w; w.put(net::kMagic), w.put(std::uint32_t{0}), w.put(static_cast<std::uint8_t>(kNumber)), w.to.resize(41), old.send(from, w.to); }
+            return ben.is() == Client::Is::Failed;
+        });
+        OK(told_ && ben.why().find("older version") != std::string::npos, "and of an old server one hears: %s", ben.why().c_str());
+    }
+    {   // an ID somebody else has seen: the public half without the secret one
+        net::Identity stolen = ids[1];
+        stolen.seed = ids[3].seed, cleo.as(stolen), cleo.join(at, "Thief", 0, 0, "rust");
+        OK(refused(cleo) && cleo.why().find("who it is") != std::string::npos, "somebody else's ID is no use without its secret: %s", cleo.why().c_str());
+    }
+    const auto seat = [&](const std::string& name) { for (const Seat& s : server.seats()) if (s.name == name) return s; return Seat{}; };
+    anna.join(at, "Anna", 1, 3, "rust", true);
+    OK(in(anna) && wait(1.0, [&] { return anna.players()[anna.me()].lobby; }) && !anna.players()[anna.me()].alive, "with the right ones she sits in the lobby, not in the air");
+    ben.as(ids[2]), ben.join(at, "Ben", 0, 0, "rust"), in(ben), wait(0.5, [&] { return !seat("Ben").name.empty(); });
+    OK(seat("Anna").id == net::textOf(net::idOf(ids[1].key)) && seat("Ben").id != seat("Anna").id && seat("Anna").address == "127.0.0.1", "whoever runs it sees address and ID of each");
+    // what is said
+    const auto hears = [&](Client& c, const std::string& s, const std::string& from) { return wait(1.5, [&] { for (const Told& t : heard[&c]) if (t.kind == kSay && t.text == s && t.name == from) return true; return false; }); };
+    anna.say("Hello to all of you");
+    OK(hears(ben, "Hello to all of you", "Anna") && hears(host, "Hello to all of you", "Anna"), "what Anna writes in the lobby is read in the air");
+    server.mute(anna.own(), true), wait(0.4, [&] { return seat("Anna").muted; }), anna.say("Can you hear me?");
+    OK(hears(anna, "You are muted: nobody reads this", "SERVER") && !hears(ben, "Can you hear me?", "Anna"), "muted, nobody reads her, and she is told");
+    server.mute(anna.own(), false), wait(0.4, [&] { return !seat("Anna").muted; });
+    for (int k = 0; k < 12; ++k) ben.say("spam");
+    OK(hears(ben, "Too much at once: muted for a minute", "SERVER"), "who writes too much is muted by the server itself");
+    server.say("Quiet please");
+    OK(hears(ben, "Quiet please", "The Yard"), "the server speaks too");
+    anna.ready(4, 9);
+    OK(wait(1.5, [&] { const Player& p = anna.players()[anna.me()]; return p.alive && !p.lobby && p.craft == 4 && p.tone == 9; }), "from the lobby into the air, as another one");
+    anna.lobby();
+    OK(wait(1.5, [&] { const Player& p = ben.players()[anna.me()]; return p.lobby && !p.alive; }), "and back into it");
+    // away
+    server.kick(host.own());
+    OK(!wait(0.4, [&] { return host.is() != Client::Is::In; }), "whoever runs it cannot be sent away");
+    server.kick(ben.own());
+    OK(refused(ben) && ben.why() == "You were sent away from this server", "sent away: %s", ben.why().c_str());
+    ben.join(at, "Ben", 0, 0, "rust");
+    OK(in(ben) && wait(0.6, [&] { return seat("Ben").kicks == 1; }), "he may come again, and it is remembered");
+    server.kick(ben.own()), refused(ben), ben.join(at, "Benjamin", 0, 0, "rust"), in(ben), server.kick(ben.own());
+    OK(refused(ben) && ben.why().find("too often") != std::string::npos, "the third time (ten, in the game) it is for good: %s", ben.why().c_str());
+    ben.join(at, "Somebody else", 0, 0, "rust");
+    OK(refused(ben) && ben.why().find("banned") != std::string::npos, "under any name: %s", ben.why().c_str());
+    server.stop(), wait(0.3, [] { return false; });
+    OK(server.start(rules) && server.running(), "the server is started again");
+    ben.join(at, "Ben", 0, 0, "rust");
+    OK(refused(ben) && ben.why().find("banned") != std::string::npos, "and still knows him, from its file");
+    wait(0.4, [] { return false; });
+    { const auto b = server.bans(); OK(b.size() == 1 && b[0].by == By::Id && !b[0].until, "one ban on its list, for good"); if (!b.empty()) server.lift(b[0]); }
+    wait(0.4, [&] { return server.bans().empty(); }), ben.join(at, "Ben", 0, 0, "rust");
+    OK(in(ben), "lifted, he may come");
+    server.ban(ben.own(), false, false, true, 2);
+    OK(refused(ben), "banned by his name for two seconds: %s", ben.why().c_str());
+    ben.join(at, " b E n", 0, 0, "rust");
+    OK(refused(ben), "written another way it is the same name");
+    ben.join(at, "Bruno", 0, 0, "rust");
+    OK(in(ben), "with another name he comes in");
+    cleo.as(ids[3]), wait(2.6, [] { return false; }), cleo.join(at, "Ben", 0, 0, "rust");
+    OK(in(cleo), "and after two seconds the name is free");
+    {
+        Client twin, third;
+        twin.as(ids[3]), third.as(ids[3]);
+        twin.join(at, "Twin", 0, 0, "rust");
+        for (const double end = now() + 2.0; now() < end && twin.is() == Client::Is::Joining;) twin.tick(now()), wait(0.01, [] { return false; });
+        third.join(at, "Third", 0, 0, "rust");
+        for (const double end = now() + 2.0; now() < end && third.is() == Client::Is::Joining;) third.tick(now()), twin.tick(now()), wait(0.01, [] { return false; });
+        OK(twin.is() == Client::Is::In && third.is() == Client::Is::Failed, "two from one computer, not three: %s", third.why().c_str());
+        anna.join(at, "Anna", 0, 0, "rust"), in(anna);
+        host.join(at, "Host", 0, 0, "rust"), server.host(host.own());
+        OK(anna.is() == Client::Is::In && in(host), "four people are enough here, but whoever runs it always finds a place");
+        ben.leave(), anna.leave(), wait(0.2, [] { return false; }), ben.join(at, "Ben", 0, 0, "rust"), in(ben), anna.join(at, "Anna", 0, 0, "rust");
+        OK(refused(anna) && anna.why() == "The server is full", "a fifth does not: %s", anna.why().c_str());
+        twin.leave();
+    }
+    for (Client* c : {&host, &anna, &ben, &cleo}) c->leave();
+    server.stop(), std::remove(file);
+}
+// What is in a "?".
+static void powers() {
+    Rules rules;
+    rules.port = 27988, rules.giftEvery = 0.1;
+    rules.open = [](mc::Vec3 p) { p.y += 5.0f; return p; };
+    Server server;
+    OK(server.start(rules), "a server with ten gifts a second");
+    net::Address at;
+    net::resolve("127.0.0.1", 27988, at);
+    struct One { Client c; mc::Vec3 at; std::uint8_t flags = 0; std::map<int, std::pair<Gift, mc::Vec3>> hung; std::vector<Told> told; Power has = Power::None; int gifts = 0; } a, b;
+    a.at = {0.0f, 400.0f, 0.0f}, b.at = {1000.0f, 400.0f, 0.0f};
+    const auto wait = [&](double most, const std::function<bool()>& until) {
+        for (const double end = now() + most; now() < end;) {
+            for (One* o : {&a, &b}) {
+                o->c.tick(now());
+                if (o->c.is() == Client::Is::In && o->c.players()[o->c.me()].alive) { Place p; p.x = o->at.x, p.y = o->at.y, p.z = o->at.z, p.flags = o->flags, o->c.place(p); }
+                for (; !o->c.told.empty(); o->c.told.pop_front()) {
+                    const Told& t = o->c.told.front();
+                    if (t.kind == kGift) o->hung[t.part] = {t.gift, t.at}, ++o->gifts;
+                    if (t.kind == kTaken) o->hung.erase(t.part);
+                    if (t.kind == kPower) o->has = static_cast<Power>(t.part);
+                    o->told.push_back(t);
+                }
+            }
+            if (until()) return true;
+            std::this_thread::sleep_for(std::chrono::milliseconds(3));
+        }
+        return until();
+    };
+    const auto many = [&](const One& o, std::uint8_t kind) { return std::count_if(o.told.begin(), o.told.end(), [&](const Told& t) { return t.kind == kind; }); };
+    a.c.join(at, "Anna", 0, 0, ""), b.c.join(at, "Ben", 0, 0, "");
+    wait(3.0, [&] { return a.gifts > 30; });
+    // Takes the nearest "?" until it has that one.
+    const auto fetch = [&](One& o, Power p) {
+        const mc::Vec3 was = o.at;
+        for (int k = 0; k < 200 && o.has != p; ++k) {
+            const auto g = std::find_if(o.hung.begin(), o.hung.end(), [](const auto& e) { return e.second.first == Gift::Mystery; });
+            if (g == o.hung.end()) { o.at = was; wait(0.3, [&] { return false; }); continue; }
+            const int id = g->first;
+            o.at = g->second.second, wait(0.12, [] { return false; }), o.c.take(id), wait(0.5, [&] { return !o.hung.count(id); }), wait(0.03, [] { return false; });
+        }
+        o.at = was, wait(0.12, [] { return false; });
+        return o.has == p;
+    };
+    { const auto far_ = std::find_if(a.hung.begin(), a.hung.end(), [](const auto& e) { return e.second.first == Gift::Mystery; }); const int id = far_->first; a.c.take(id); OK(!wait(0.4, [&] { return !a.hung.count(id); }), "from 500 m away it is not given"); }
+    OK(fetch(a, Power::Cannon), "taking one \"?\" after another, it has the cannon in the end, the one before gone each time");
+    OK(many(b, kPower) == 0, "nobody else is told what is in it");
+    a.flags = Place::Shells, a.c.use(Use::Shell), a.c.use(Use::Shell), a.c.hit(b.c.me(), 1, 4, true), wait(0.4, [&] { return many(b, kHit) > 0; });
+    OK(many(b, kHit) == 1 && b.told[static_cast<std::size_t>(std::find_if(b.told.begin(), b.told.end(), [](const Told& t) { return t.kind == kHit; }) - b.told.begin())].at.y == 1.0f, "a shell that hits is told as a shell");
+    for (int k = 0; k < 5; ++k) a.c.hit(b.c.me(), 1, 4, true);
+    wait(0.4, [] { return false; });
+    OK(many(b, kHit) <= 2, "but no more of them than were fired (%d)", static_cast<int>(many(b, kHit)));
+    Client::Seen s;
+    OK(b.c.seen(a.c.me(), now(), s) && (s.flags & Place::Shells), "the others see shells leave its guns");
+    for (int k = 0; k < 24 && a.has == Power::Cannon; ++k) wait(0.51, [] { return false; }), a.c.use(Use::Shell);
+    OK(wait(0.5, [&] { return a.has == Power::None; }), "twenty shots, then it is over");
+    a.c.use(Use::Shell), a.c.hit(b.c.me(), 1, 4, true), a.c.sting(b.c.me());
+    wait(2.4, [] { return false; });
+    const auto before = many(b, kHit);
+    a.c.hit(b.c.me(), 1, 4, true), wait(0.4, [] { return false; });
+    OK(many(b, kSting) == 0, "no sting without hornets");
+    OK(b.c.seen(a.c.me(), now(), s) && !(s.flags & Place::Shells), "and a game that goes on saying it has them is not believed");
+    (void)before;
+    a.flags = 0;
+    OK(fetch(a, Power::Hornets), "the hornets");
+    a.c.use(Use::Hornets), a.c.sting(b.c.me()), a.c.sting(b.c.me()), a.c.sting(b.c.me()), wait(0.5, [] { return false; });
+    OK(many(b, kSting) == 2, "two hornets, two stings, not three (%d)", static_cast<int>(many(b, kSting)));
+    // lost with them: they fly up, and are hornets still, twenty again
+    const std::size_t from = b.told.size();
+    b.at = a.at + mc::Vec3{60.0f, 0.0f, 0.0f};
+    a.c.dead(kNobody, Cause::Crashed);
+    int id = -1;
+    OK(wait(1.0, [&] { for (std::size_t k = from; k < b.told.size(); ++k) if (b.told[k].kind == kGift && b.told[k].gift == Gift::Mystery && b.told[k].rise > 10.0f) id = b.told[k].part; return id >= 0; }), "lost, its \"?\" flies up");
+    if (id >= 0) { b.at = b.hung[id].second, wait(0.15, [] { return false; }), b.c.take(id), wait(0.6, [&] { return b.has != Power::None; }); }
+    OK(b.has == Power::Hornets, "and whoever takes that one has the same");
+    int left = 0;
+    for (int k = 0; k < 40 && b.has == Power::Hornets; ++k) ++left, b.c.use(Use::Hornets), wait(0.12, [] { return false; });
+    OK(left == 20 || left == 21, "all twenty of it (%d)", left);
+    a.c.leave(), b.c.leave(), server.stop();
+}
 static void hours() {
     Rules rules;
     rules.port = 27994, rules.hour = 22.5f, rules.hourStays = 3.0;
@@ -463,6 +703,9 @@ struct Yard : graveyard::Air {
     bool plate(mc::Vec3 a, mc::Vec3 b, mc::Vec3* facing) override { for (const Box& x : boxes) if (in(x, b) || in(x, a)) { if (facing) *facing = mc::normalize(a - b); return true; } return false; }
     mc::Vec3 open(mc::Vec3 p) override { p.y = std::max(p.y, 320.0f); return p; }
     void start(float x, float z, mc::Vec3& at, float& yaw) override { at = {mc::clampf(x, -2500.0f, 2500.0f), 330.0f, mc::clampf(z, -2500.0f, 2500.0f)}, yaw = x + z; }
+    bool birded = false;                                // one every six seconds, right where whoever asks is
+    void birds(mc::Vec3 p, float, double t, std::vector<graveyard::Bird>& to) override { if (birded) to.push_back({p, {0.0f, 0.0f, 0.0f}, 2.0f, match::flockOf(1, 1), static_cast<int>(t / 6.0) % 12}); }
+    int flock(std::uint32_t) override { return 12; }
     const graveyard::biplane::Shape& shape(int k) override { return shapes[k]; }
     const graveyard::Solid& solid(int k) override { return solids[k]; }
 };
@@ -568,6 +811,17 @@ static void pilots() {
 // The same as clients of a real server: they come and go, and make room.
 static void bots() {
     using namespace game;
+    int least = 1000, all = 0, wrong = 0;
+    std::set<std::string> once;
+    for (int k = 0; k < voices::kSpeakers; ++k) {
+        int own = 0;
+        for (int o = 0; o < voices::kOccasions; ++o) for (const std::string& s : voices::lines(k, o)) {
+            ++own, wrong += s.size() > 90 || (voices::names(s) && (o == voices::Crash || o == voices::Birds)) || !once.insert(std::to_string(k) + s).second;
+            for (const char c : s) wrong += c < 32 || c > 126;
+        }
+        least = std::min(least, own), all += own;
+    }
+    OK(least >= 200 && !wrong, "%d lines to say, at least %d for each kind of pilot; %d of them wrong", all, least, wrong);
     static Yard yard;
     Rules rules;
     rules.port = 27998, rules.kills = 500, rules.password = "rust", rules.giftEvery = 5.0;
@@ -600,6 +854,10 @@ static void bots() {
     server.forward();
     bool hour = false;
     OK(wait(2.0, [&] { for (const Told& t : me.told) hour = hour || (t.kind == kHour && t.at.y > 0.0f); return hour; }), "with nobody else but them the hour still goes on when asked");
+    me.quip(0, 0, 0);                                   // (not one of the computer's: nobody hears it)
+    yard.birded = true;
+    int quips = 0, bad = 0;
+    unsigned kinds = 0;
     int lost = 0, shots = 0, back = 0, taken = 0;
     std::vector<int> was(kPlayers, -1);
     std::vector<bool> down(kPlayers, false);
@@ -619,10 +877,17 @@ static void bots() {
                 break;
             }
         }
+        for (const Told& t : me.told) if (t.kind == kQuip) {
+            const std::string s = voices::said(static_cast<int>(t.at.y), t.part, static_cast<int>(t.at.x), "Somebody");
+            ++quips, kinds |= 1u << t.part, bad += s.empty() || t.who == me.me() || (t.by == kNobody && s.find("Somebody") != std::string::npos);
+            if (!s.empty()) std::printf("      %s: %s\n", me.players()[t.who].name.c_str(), voices::said(static_cast<int>(t.at.y), t.part, static_cast<int>(t.at.x), t.by < kPlayers ? me.players()[t.by].name : "").c_str());
+        }
         for (; !me.told.empty(); me.told.pop_front()) lost += me.told.front().kind == kLost, taken += me.told.front().kind == kTaken;
         for (int k = 0; k < kPlayers; ++k) { Client::Seen s; const Player& p = me.players()[static_cast<std::size_t>(k)]; if (k == me.me() || !p.in) continue; if (!p.alive) { down[static_cast<std::size_t>(k)] = true; continue; } if (down[static_cast<std::size_t>(k)]) down[static_cast<std::size_t>(k)] = false, ++back; if (me.seen(k, now(), s)) { int& w = was[static_cast<std::size_t>(k)]; if (w >= 0) shots += static_cast<std::uint16_t>(s.fired - w); w = s.fired; } }
-        return lost > 0 && back > 0 && shots > 100;
+        return lost > 0 && back > 0 && shots > 100 && quips > 3 && (kinds & 7u) && (kinds & 0x40u);
     });
+    OK(quips > 3 && !bad, "they say something: %d lines, of the kinds %x, %d of them wrong", quips, kinds, bad);
+    OK(kinds & 0x40u, "and are sorry for the birds");
     OK(shots > 100, "they shoot: %d volleys", shots);
     OK(lost > 0 && back > 0, "%d lost, %d back in the air; %d gifts taken", lost, back, taken);
     std::printf("      %s\n", some.log().c_str());
@@ -643,12 +908,14 @@ static void bots() {
 
 int main(int argc, char** argv) {
     std::setvbuf(stdout, nullptr, _IONBF, 0);
-    const std::string only = argc > 1 ? argv[1] : "";   // rules | crafts | wire | gifts | hours | pilots | bots: that alone, so that they can go side by side
+    const std::string only = argc > 1 ? argv[1] : "";   // rules | crafts | wire | gifts | rights | powers | hours | pilots | bots: that alone, so that they can go side by side
     if (only.empty() || only == "rules") rules();
     if (only.empty() || only == "crafts") crafts();
     if (only.empty() || only == "wire") wire();
     if (only.empty() || only == "flocks") flocks();
     if (only.empty() || only == "gifts") gifts();
+    if (only.empty() || only == "rights") rights();
+    if (only.empty() || only == "powers") powers();
     if (only.empty() || only == "hours") hours();
     if (only.empty() || only == "pilots") pilots();
     if (only.empty() || only == "bots") bots();

@@ -15,6 +15,12 @@ struct Settings {
     int craft = 0, tone = 18;
     int skill = 1;                 // of the computer's pilots: 0 easy .. 3 insane
     int clock = 8 * 60;            // the time of day our own server begins at, minutes
+    // our own server
+    std::string called = "", greeting = "";   // its name and what everybody is told who comes
+    int bots = 0, most = 32;       // so many computer pilots at once; so many people
+    int kicks = 10, slowest = 0;   // so often sent away and it is for good; milliseconds, 0: anybody
+    bool talk = true, mysteries = true;
+    bool quips = true;             // the computer's pilots say something
     // graphics
     int detail = 1;                // 0 quick, 1 fine, 2 finest
     // video

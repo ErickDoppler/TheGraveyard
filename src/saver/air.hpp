@@ -1,6 +1,7 @@
 // What somebody who flies without a picture may ask about the place. It is asked from one thread of its own, while the game goes on beside it.
 #pragma once
 
+#include <cstdint>
 #include <vector>
 
 #include "biplane.hpp"
@@ -8,6 +9,8 @@
 #include "solid.hpp"
 
 namespace graveyard {
+
+struct Bird { mc::Vec3 at, vel; float size; std::uint32_t flock; int which; };   // one of those that fly here: the so-manieth of its flock
 
 struct Air {
     virtual ~Air() = default;
@@ -21,6 +24,8 @@ struct Air {
     virtual bool plate(mc::Vec3 a, mc::Vec3 b, mc::Vec3* facing) = 0;         // to the very plate, of those that are known
     virtual mc::Vec3 open(mc::Vec3 p) = 0;                                    // where a thing to pick up hangs that the server has put there
     virtual void start(float x, float z, mc::Vec3& at, float& yaw) = 0;       // where one begins that the server has put there
+    virtual void birds(mc::Vec3 p, float r, double server, std::vector<Bird>& to) = 0;   // where they are by the server's clock, the dead ones too; to those in `to`
+    virtual int flock(std::uint32_t id) = 0;                                  // so many are in that one, the dead counted
     virtual const biplane::Shape& shape(int craft) = 0;
     virtual const Solid& solid(int craft) = 0;
 };

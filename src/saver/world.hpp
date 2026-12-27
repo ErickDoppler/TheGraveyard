@@ -42,6 +42,7 @@ struct Input {
     int flares = 0;                    // so many times this frame
     float lever = -1.0f;               // a throttle that stands somewhere: 0 .. 1, or below 0: there is none
     bool again = false;                // another biplane, please
+    bool level = false;                // nobody has a hand free: level, and round what is in the way
 };
 
 // What is to be heard of the biplane (the .exe only).
@@ -53,6 +54,7 @@ struct Cues {
     float smoke = 0.0f;                // 0 .. 1
     float engine = 1.0f, shaken = 0.0f;                        // how much of it still runs; how it shakes, 0 .. 1
     int breaks = 0, booms = 0, bursts = 0, glass = 0, splashes = 0, cries = 0, yells = 0;   // (yells: the living one we sit on, hurt) so many until now
+    int shells = 0, stabs = 0;         // out of the cannon; hornets that have got us
     int gifts = 0, gift = 0, wanes = 0;   // picked up so many until now, the last of them; shields that ran out
     bool alive = false;                // it goes by living jets, not by an engine
     bool wings = false;                // by wings that beat: where they are (0 .. 1 of a beat), and beats a second
@@ -70,7 +72,7 @@ struct Flyer {
     std::uint16_t fired = 0;
     int tone = 0, craft = 0;
 };
-struct Struck { int who; std::uint8_t part, cell; };                       // what our guns have hit
+struct Struck { int who; std::uint8_t part, cell; bool shell = false; };                       // what our guns have hit
 struct Ended { bool is = false; std::uint8_t by = 255; match::Cause how = match::Cause::Crashed; };
 struct Landmark { std::string name; mc::Vec3 at; float reach; };
 
@@ -78,7 +80,10 @@ class World {
 public:
     World();
     ~World();
-    void prepare();          // builds all of it; takes some seconds and no GL: on a thread of its own
+    void prepare(bool blind = false);   // (blind: only what a server needs that draws nothing)
+    void landIs(std::uint64_t seed);   // (the same one: before anybody flies)
+    void tides(double t);    // (the same one: the sea goes by the server's clock)
+    //                        builds all of it; takes some seconds and no GL: on a thread of its own
     float ready() const;     // 0 .. 1, how far that is
     bool start();            // then, with a GL context
     void stop();
@@ -150,8 +155,14 @@ public:
     int watched() const;                                           // who that is, or -1
     void faints();                     // (development) our pilot dies
     void bursts();                     // (development) ours ends in the air
-    void struckBy(int part, int cell, std::uint8_t by);
-    void gift(int id, match::Gift kind, mc::Vec3 about);           // something to pick up, there or in the nearest open air
+    void struckBy(int part, int cell, std::uint8_t by, bool shell = false);
+    void power(match::Power p, float seconds, int many);           // what the server says is in our "?"; None: it is over
+    match::Power powered() const;
+    std::vector<match::Use> used();                                // shells and pairs of hornets, since it was last asked
+    std::vector<int> stung();                                      // whom our hornets have got, the same
+    void stings();                                                 // one has got us
+    bool levelled() const;                                         // it flies by itself, because of Input::level
+    void gift(int id, match::Gift kind, mc::Vec3 about, float rise = 0.0f);   // something to pick up, there or in the nearest open air; it comes up from so far below
     void taken(int id, bool byUs);                                 // it is gone; what is in it is ours
     void noGifts();
     std::vector<int> wanted();                                     // those we have flown into, since it was last asked

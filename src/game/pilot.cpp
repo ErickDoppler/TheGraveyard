@@ -29,14 +29,27 @@ void Pilot::begin(float x, float z) {
     damage_.shape = shape_, damage_.fresh(), health_ = {}, engine_ = {}, engine_.coughLeft = rng_.range(35.0f, 70.0f);
     alive_ = 1.0f, fall_ = blindFor_ = afoot_ = reload_ = 0.0f, grounded_ = over_ = fast_ = trigger_ = smokes_ = false, by_ = match::kNobody, lostTo = "";
     std::fill(std::begin(struckLately_), std::end(struckLately_), 0.0f);
-    target_ = lastBy_ = from_ = fetches_ = -1, notion_ = {}, bullets_.clear(), hits.clear(), wants.clear(), does_ = Does::Roams;
+    target_ = lastBy_ = from_ = fetches_ = -1, notion_ = {}, bullets_.clear(), hits.clear(), wants.clear(), uses.clear(), stings.clear(), bagged.clear(), hornets_.clear(), power_ = match::Power::None, holds_ = 0, blindUntil_ = -1.0, pressAt_ = 0.0, does_ = Does::Roams;
     gathered_ = thought_ = chosen_ = evadeFrom_ = evadeUntil_ = jinks_ = breakUntil_ = hideUntil_ = runUntil_ = runNext_ = hiddenSince_ = smokeUntil_ = roams_ = turnedUntil_ = checked_ = -1.0, hideNext_ = burstEnds_ = restEnds_ = 0.0, asked_ = -10.0;
 }
 void Pilot::ends(match::Cause how, const char* to) { if (!over_) over_ = true, how_ = how, by_ = health_.critic, lostTo = to; }
 void Pilot::has(match::Gift kind) {
     if (over_) return;
-    if (kind == match::Gift::Health) health_.mendPilot(damage_); else if (kind == match::Gift::Toolbox) health_.mendCraft(damage_); else health_.shield = 10.0f;
+    if (kind == match::Gift::Health) health_.mendPilot(damage_); else if (kind == match::Gift::Toolbox) health_.mendCraft(damage_); else if (kind == match::Gift::Shield) health_.shield = 10.0f;
     damage_.lost.clear();
+}
+void Pilot::power(match::Power p, int many) {
+    power_ = p, holds_ = many, p_.faster = p == match::Power::Speed ? match::kFaster : 1.0f, pressAt_ = 0.0;
+    if (p == match::Power::Cannon) reload_ = 0.1f;
+}
+void Pilot::stung(double now) { if (!over_) blindUntil_ = now + 1.0, trigger_ = false; }
+float Pilot::bullet() const { return power_ == match::Power::Cannon ? kBullet * match::kShellSpeed : kBullet; }
+bool Pilot::sees(Vec3 a, Vec3 b) {
+    if (clouds_ && power_ != match::Power::Hawk) {
+        const Vec3 d = b - a;
+        for (const Cloud& c : *clouds_) { const Vec3 o = c.at - a; const float u = clampf(dot(o, d) / std::max(dot(d, d), 1.0f), 0.0f, 1.0f); if (length(o - d * u) < c.size * 0.75f) return false; }
+    }
+    return clearTo(a, b);
 }
 void Pilot::gone(int who) {
     if (who == target_ && rng_.chance(0.25f)) smokeUntil_ = static_cast<double>(clock_) + static_cast<double>(rng_.range(2.0f, 6.0f));   // (glad of it)
@@ -45,10 +58,11 @@ void Pilot::gone(int who) {
     if (who == from_) from_ = -1, evadeUntil_ = hideUntil_ = -1.0;
     seen_[static_cast<std::size_t>(who)] = {};
 }
-void Pilot::struck(int part, int cell, std::uint8_t by, double now) {
+void Pilot::struck(int part, int cell, std::uint8_t by, double now, bool shell) {
     if (over_) return;
     const bool wasDead = health_.pilotDead();
-    health_.hit(part, cell, by, damage_), damage_.lost.clear();
+    if (shell) health_.shell(part, cell, by, damage_, static_cast<int>(match::kShellWeight)); else health_.hit(part, cell, by, damage_);
+    damage_.lost.clear();
     if (!wasDead && health_.pilotDead()) { ends(match::Cause::Shot, "a bullet"); return; }
     if (by < match::kPlayers) lastBy_ = by, evadeFrom_ = now + static_cast<double>(reacts()), from_ = evadeUntil_ > now && from_ >= 0 ? from_ : by;
 }
@@ -60,12 +74,12 @@ match::Place Pilot::place() const {
     for (int k = 0; k < 3; ++k) p.vel[k] = static_cast<std::int16_t>(clampf(vel[k] * 100.0f, -32000.0f, 32000.0f));
     for (int k = 0; k < 4; ++k) p.moves[k] = static_cast<std::int8_t>(clampf(m[k] * 127.0f, -127.0f, 127.0f));
     p.throttle = static_cast<std::uint8_t>(clampf(p_.throttle, 0.0f, 1.0f) * 255.0f), p.power = static_cast<std::uint8_t>(clampf(p_.power / 1.5f, 0.0f, 1.0f) * 255.0f);
-    p.flags = static_cast<std::uint8_t>(smokes_ ? match::Place::Smokes : 0), p.flares = static_cast<std::uint8_t>(thrown_), p.fired = static_cast<std::uint16_t>(fired_);
+    p.flags = static_cast<std::uint8_t>((!smokes_ ? 0 : power_ == match::Power::Plume ? match::Place::Plume : match::Place::Smokes) | (power_ == match::Power::Cannon ? match::Place::Shells : power_ == match::Power::Hornets ? match::Place::Hornets : 0)), p.flares = static_cast<std::uint8_t>(thrown_), p.fired = static_cast<std::uint16_t>(fired_);
     return p;
 }
 
 // ---- what it sees ----
-float Pilot::reacts() { return trained(skill_).reacts * rng_.bell(0.85f, 1.15f); }
+float Pilot::reacts() { return trained(skill_).reacts * (power_ == match::Power::Hawk ? 0.65f : 1.0f) * rng_.bell(0.85f, 1.15f); }
 const Pilot::Look* Pilot::ago(int who, double t) const {
     if (who < 0) return nullptr;
     const Memory& m = seen_[static_cast<std::size_t>(who)];
@@ -132,7 +146,7 @@ void Pilot::choose(double now, const std::vector<Contact>& others) {
     target_ = best, notion_.is = false, since_ = now, looked_ = now, sight_ = false, scares_ = true, scared_ = static_cast<int>(rng_.below(3)) + 3, burst(), trigger_ = false;
 }
 void Pilot::watch(double now) {
-    if (target_ < 0) return;
+    if (target_ < 0 || now < blindUntil_) return;
     const float r = reacts();
     if (now < looked_ || now < since_ + static_cast<double>(r)) return;
     looked_ = now + static_cast<double>(r * 0.45f);
@@ -147,8 +161,8 @@ bool Pilot::lead(double now, Vec3& to, float& far_) {
     const float old = static_cast<float>(now - notion_.t), k = trained(skill_).foresees;
     const Vec3 at = p_.at.f() + p_.own.apply({0.0f, shape_->muzzle[0].y, 0.0f}), own = p_.own.forward() * p_.speed;
     const Vec3 d = notion_.at + notion_.vel * old + notion_.acc * (0.5f * old * old * k) - at, vel = notion_.vel + notion_.acc * (old * k), v = vel - own;
-    // |d + v t| = 640 t
-    const float a = kBullet * kBullet - dot(v, v), b = dot(d, v), t = clampf((b + std::sqrt(std::max(b * b + a * dot(d, d), 0.0f))) / std::max(a, 1.0f), 0.0f, 2.4f);
+    // |d + v t| = 640 t (of a shell less)
+    const float a = bullet() * bullet() - dot(v, v), b = dot(d, v), t = clampf((b + std::sqrt(std::max(b * b + a * dot(d, d), 0.0f))) / std::max(a, 1.0f), 0.0f, 3.4f);
     const Vec3 line = unitOf(d), over = across(vel, line);
     to = d + v * t + notion_.acc * (0.5f * t * t * k) + over * (t * past_) + unitOf(over, p_.own.x) * side_;
     far_ = length(d);
@@ -248,14 +262,15 @@ void Pilot::think(double now, const std::vector<Contact>& others, const std::vec
             float worth = turn < 0.7f ? 380.0f : 160.0f;
             if (g.kind == match::Gift::Health) worth = health_.bleeds() ? 7000.0f : worth;
             else if (g.kind == match::Gift::Toolbox) worth = health_.critical(damage_) ? 5000.0f : worn >= 4 ? 1800.0f : worth;
-            else worth = fights ? 550.0f : 1300.0f;
+            else if (g.kind == match::Gift::Shield) worth = fights ? 550.0f : 1300.0f;
+            else worth = power_ != match::Power::None ? 250.0f : fights ? 650.0f : 1700.0f;   // (it knows as little as anybody what is in it)
             if (far_ / worth < least) least = far_ / worth, fetches_ = g.id, fetch_ = g.at;
         }
     }
     // Is what it chases in the open?
     if (target_ >= 0) {
         const Contact& c = others[static_cast<std::size_t>(target_)];
-        const bool open = length(c.at - at) < 1600.0f && clearTo(at, c.at);
+        const bool open = length(c.at - at) < 1600.0f && now >= blindUntil_ && sees(at, c.at);
         if (open && !sight_) sightSince_ = now;
         sight_ = open;
     }
@@ -307,7 +322,7 @@ void Pilot::step(float dt, double now, const std::vector<Contact>& others, const
         if (!m.on) m = {}, m.on = true, m.since = now;
         m.ring[static_cast<std::size_t>(m.head)] = {now, others[k].at, others[k].vel, others[k].turn.forward(), others[k].fires}, m.head = (m.head + 1) % 128, m.many = std::min(m.many + 1, 128);
     }
-    if (over_) { guns(dt, others, false); return; }     // (its last bullets are still in the air)
+    if (over_) { guns(dt, others, false), hornets(dt, others); return; }     // (its last bullets are still in the air)
     if (now > thought_) thought_ = now + 0.066, think(now, others, gifts, truce);
     watch(now);
     const Trained& t = trained(skill_);
@@ -385,6 +400,8 @@ void Pilot::step(float dt, double now, const std::vector<Contact>& others, const
         shoots = gap < range && off < cone && sight_ && now > sightSince_ + static_cast<double>(t.reacts);
         if (shoots && does_ == Does::Chases) does_ = Does::Shoots;
     }
+    if (now < blindUntil_) shoots = false;
+    if (power_ == match::Power::Speed && near_.empty() && speed > 150.0f) speed *= match::kFaster;
     // The trigger: at once, in bursts.
     if (shoots && now >= restEnds_) {
         if (!trigger_) { if (burstEnds_ <= now) burstEnds_ = now + static_cast<double>(scares_ && manner_ == Manner::Spook ? rng_.range(0.3f, 0.7f) : rng_.range(0.6f, 1.8f)); trigger_ = true; }
@@ -436,6 +453,7 @@ void Pilot::step(float dt, double now, const std::vector<Contact>& others, const
     stick.x = clampf(stick.x - 0.9f * (damage_.lever[0] - damage_.lever[1]) * 1.36f / std::max(damage_.ailerons, 0.3f), -1.0f, 1.0f), stick.z = clampf(stick.z - 0.8f * (damage_.lift[0] - damage_.lift[1]) * 1.6f / std::max(damage_.rudder, 0.3f), -1.0f, 1.0f);
     const Vec3 go = graveyard::flies(p_, damage_, stick, limbs, fast_, alive_, grounded_, fall_, clock_, dt, t.force);
     touch(dt, go / dt);
+    if (!over_) rams(dt, go / dt);
     turnsOver(p_, damage_, engine_, alive_, rng_, dt), steers(p_, dt, stick.x, stick.y, stick.z);
     if (!over_) switch (health_.tick(dt, damage_)) {
         case Health::Comes::Explodes: ends(match::Cause::Exploded, "fire"); break;
@@ -447,7 +465,19 @@ void Pilot::step(float dt, double now, const std::vector<Contact>& others, const
     if (afoot_ > 12.0f) ends(match::Cause::Crashed, "the sand, landed");   // (it will not get up again)
     guns(dt, others, trigger_ && !over_);
     smokes_ = mine < smokeUntil_;
-    if (flares_ > 0 && mine > flareAt_) --flares_, ++thrown_, flareAt_ = mine + 0.22;
+    if (power_ == match::Power::Plume) smokes_ = smokes_ || (now < evadeUntil_ && from_ >= 0) || now < hideUntil_;   // (into the eyes of whoever is behind it)
+    if (power_ == match::Power::Hornets && mine > pressAt_) {
+        pressAt_ = mine + static_cast<double>(rng_.range(0.5f, 1.3f));
+        for (const Contact& c : others) if (c.on && length(c.at - at) < kHornetSees * 0.9f) { ++flares_; break; }
+    }
+    if (flares_ > 0 && mine > flareAt_) {
+        --flares_, ++thrown_, flareAt_ = mine + 0.22;
+        if (power_ == match::Power::Hornets && holds_ > 0) {
+            --holds_, uses.push_back(match::Use::Hornets);
+            for (const float x : {-1.0f, 1.0f}) { Hornet h; h.at = at + p_.own.apply({0.35f * x, -0.75f, 0.9f}), h.vel = f * (p_.speed * 0.9f) + p_.own.x * (x * rng_.range(18.0f, 34.0f)) - p_.own.y * rng_.range(6.0f, 16.0f), h.life = rng_.range(5.4f, 6.4f); hornets_.push_back(h); }
+        }
+    }
+    hornets(dt, others);
     if (over_) return;
     // through one of those that hang there?
     if (now - asked_ > 1.0) for (const Hanging& g : gifts) {
@@ -456,13 +486,42 @@ void Pilot::step(float dt, double now, const std::vector<Contact>& others, const
         if (length(d - back * u) < 5.0f + shape_->reach) { wants.push_back(g.id), asked_ = now; break; }
     }
 }
+// (world.cpp's hornetsFly(), without the sparks)
+void Pilot::hornets(float dt, const std::vector<Contact>& others) {
+    for (std::size_t k = 0; k < hornets_.size();) {
+        Hornet& h = hornets_[k];
+        const Vec3 was = h.at;
+        const Contact* prey = nullptr;
+        float least = kHornetSees;
+        for (const Contact& c : others) if (c.on) if (const float d = length(c.at - h.at); d < least) least = d, prey = &c;
+        buzzes(h, prey ? &prey->at : nullptr, prey ? prey->vel : Vec3{}, rng_, dt);
+        bool gone = h.age >= h.life;
+        if (prey) {
+            const Vec3 to = prey->at - was, go = h.at - was - prey->vel * dt;
+            const float u = clampf(dot(to, go) / std::max(dot(go, go), 1e-6f), 0.0f, 1.0f);
+            if (length(to - go * u) < kHornetStings + air_->shape(prey->craft).reach * 0.35f) gone = true, stings.push_back(static_cast<int>(prey - others.data()));
+        }
+        if (const float g = std::max(air_->ground(h.at.x, h.at.z), 0.0f) + 3.0f; h.at.y < g) h.at.y = g, h.vel.y = std::abs(h.vel.y) * 0.7f + 12.0f;
+        if (!near_.empty() && air_->wall(h.at, near_)) gone = true;
+        if (gone) hornets_[k] = hornets_.back(), hornets_.pop_back(); else ++k;
+    }
+}
 // The same two guns, bullets and spread as a player's.
 void Pilot::guns(float dt, const std::vector<Contact>& others, bool fire) {
     const Vec3 at = p_.at.f(), f = p_.own.forward(), v = f * p_.speed;
     reload_ -= dt;
     if (fire && reload_ <= 0.0f) {
-        reload_ = std::max(reload_ + 0.072f, 0.0f), ++fired_, ++volleys;
-        for (const int h : {0, 1}) {
+        const bool cannon = power_ == match::Power::Cannon && holds_ > 0;
+        reload_ = cannon ? match::kBetweenShells : std::max(reload_ + 0.072f / (power_ == match::Power::Rapid ? match::kQuicker : 1.0f), 0.0f), ++fired_, ++volleys;
+        if (cannon) {
+            --holds_, uses.push_back(match::Use::Shell);
+            const int h = damage_.broken(biplane::kGuns + fired_ % 2) ? 1 - fired_ % 2 : fired_ % 2;
+            if (!damage_.broken(biplane::kGuns + h)) {
+                const Vec3 way = normalize(f + p_.own.x * (h ? -0.0040f : 0.0040f));
+                if (bullets_.empty()) air_->around(at + f * 500.0f, 1000.0f, bulletsNear_);
+                bullets_.push_back({at + p_.own.apply(shape_->muzzle[h]) + way * 3.0f, v + way * (kBullet * match::kShellSpeed), 0.0f, true});
+            }
+        } else for (const int h : {0, 1}) {
             if (damage_.broken(biplane::kGuns + h)) continue;
             const float x = h ? 1.0f : -1.0f;
             const Vec3 any{rng_.signedUnit(), rng_.signedUnit(), rng_.signedUnit()}, muzzle = at + p_.own.apply(shape_->muzzle[h] + Vec3{(fired_ % 2 ? -0.055f : 0.055f) * x, 0.0f, 0.0f}), way = normalize(f + p_.own.x * (-x * 0.0040f) + any * 0.0022f);
@@ -473,7 +532,7 @@ void Pilot::guns(float dt, const std::vector<Contact>& others, bool fire) {
     if (bullets_.empty()) return;
     for (std::size_t k = 0; k < bullets_.size();) {
         Bullet& s = bullets_[k];
-        bool gone = (s.age += dt) > 2.4f;
+        bool gone = (s.age += dt) > (s.shell ? 2.4f / match::kShellSpeed : 2.4f);
         const float l = length(s.vel) * dt;
         const Vec3 d = normalize(s.vel);
         for (std::size_t w = 0; w < others.size() && !gone; ++w) {
@@ -488,12 +547,45 @@ void Pilot::guns(float dt, const std::vector<Contact>& others, bool fire) {
             const int cell = air_->solid(c.craft).meets(a, b, *c.damage, clock_ * 47.0f, far_);
             if (cell < 0) continue;
             int parts[2];
-            for (int n = 0, many = partsMet(cell, lerp(a, b, far_), normalize(b - a), *c.damage->shape, parts); n < many; ++n) hits.push_back({static_cast<std::uint8_t>(w), static_cast<std::uint8_t>(parts[n]), static_cast<std::uint8_t>(cell)});
+            for (int n = 0, many = partsMet(cell, lerp(a, b, far_), normalize(b - a), *c.damage->shape, parts); n < many; ++n) hits.push_back({static_cast<std::uint8_t>(w), static_cast<std::uint8_t>(parts[n]), static_cast<std::uint8_t>(cell), s.shell});
             gone = true, ++met;
+        }
+        if (birds_ && !gone) for (const Bird& c : *birds_) {
+            const Vec3 o = c.at - s.at;
+            const float u = clampf(dot(o, d), 0.0f, l), r = c.size * 0.62f + 0.45f;
+            if (const Vec3 off = o - d * u; dot(off, off) < r * r && bag(c, true)) { gone = true; break; }
         }
         for (float m = 0.0f; m < l && !gone; m += 6.0f) { const Vec3 p = s.at + d * m; gone = p.y < std::max(air_->ground(p.x, p.z), 0.0f) || air_->wall(p, bulletsNear_); }
         s.at += d * l;
         if (gone) bullets_[k] = bullets_.back(), bullets_.pop_back(); else ++k;
+    }
+}
+bool Pilot::bag(const Bird& b, bool shot) {
+    for (const Bagged& o : bagged) if (o.is.flock == b.flock && o.is.which == b.which) return false;
+    bagged.push_back({b, shot});
+    return true;
+}
+// Flown into one: that is the end of it, and something of the aeroplane's (as in world.cpp and rivals.inc; only that they make way for a person, and hardly anybody would ever hit one).
+void Pilot::rams(float dt, Vec3 v) {
+    if (!birds_) return;
+    const Vec3 at = p_.at.f();
+    for (const Bird& b : *birds_) {
+        const Vec3 d = b.at - at, went = (b.vel - v) * dt;
+        if (length(d) > 12.0f + length(went)) continue;
+        int who = -1;
+        float least = b.size * 0.38f + 0.25f;
+        for (int r = 0; r < biplane::kRegions; ++r) if (damage_.on(r)) {
+            const Vec3 o = d - p_.own.apply(shape_->cells[static_cast<std::size_t>(r)].mid);
+            const float u = clampf(dot(o, went) / std::max(dot(went, went), 1e-6f), 0.0f, 1.0f);
+            if (const float n = length(o - went * u); n < least) least = n, who = r;
+        }
+        if (who < 0 || !bag(b, false)) continue;
+        p_.speed *= 0.97f;
+        const int part = Health::partOf(who, *shape_);
+        if (part >= Health::Parts) damage_.blow(who, 0.35f + p_.speed * 0.007f);
+        else for (int k = Health::winged(part) || part <= Health::Fuselage ? 2 : 1; k > 0; --k) health_.hit(part, who, match::kNobody, damage_);
+        damage_.lost.clear();
+        if (health_.pilotDead()) { ends(match::Cause::Crashed, "a bird"); return; }
     }
 }
 // What it flies into (world.cpp's touch(), without the dust and the splinters).
