@@ -1,0 +1,10 @@
+build/
+*.log
+backup-*/
+docs/references/
+docs/new-in-this-version.jpg
+# working pictures, the screen saver's, and long sound samples
+docs/screens/
+docs/screenshots/
+docs/sound-examples/
+*.pgm
