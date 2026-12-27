@@ -38,14 +38,19 @@ They differ in looks and in where they can be hit. Speed, guns and agility are t
   to do by hand. Windows may ask whether the program may use the network: allow it.
 
 It is made for friends: the server checks what it is told, but does not stop somebody who rewrites the program.
-There are no computer pilots yet. Alone on a server you can fly about and shoot at the flyers, which take it badly.
+
+**Computer pilots.** On your own server F5 brings one, F6 sends one away. They come in any aeroplane and any colour, and look like everybody else, on the
+leaderboard too. SETTINGS, GAME says how good they are: EASY, NORMAL, HARD or INSANE. They fly the same aeroplanes by the same rules, are hurt the same, and
+see an enemy only as late as a person would (0.8, 0.4, 0.34 and 0.28 seconds). EASY turns with 3 G at most, NORMAL with 4, HARD with 6, INSANE with 10. If the server is full and a person wants in, one of them leaves.
 
 ## The fight
 
-- One bullet in four hurts: the bright tracer.
+- The pale blue mark is where the mouse points, the amber ring where the nose and the guns do. Their colours and size are under SETTINGS, ACCESSIBILITY.
+- Two guns, 833 rounds a minute each, and every bullet hurts. One in four is a bright tracer.
 - A wing section holds 3 hits, the hull 10, the engine 5, a propeller blade 2, a pilot 2 in the body.
 - Fuel tanks in the wing roots burn, and explode after two minutes. A burning engine stops after one. A burning hull loses its tail after three.
 - The Octopus's flyer and the dragonfly are alive: they do not burn, they bleed.
+- Shoot one of a flock and all of it comes for you. Everybody sees the same flocks, how many are left of each and whom they are after.
 - A pilot who is hit bleeds to death in five minutes. The Shoal's bowl shatters at the fourth hole.
 - The kill goes to whoever did the critical damage, however the end comes. Who crashes unhelped loses one.
 - Between two players who are near each other something appears once a minute: **health**, a **toolbox** (every damage one step back) or a **shield** (half of all hits, ten seconds).

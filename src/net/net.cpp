@@ -166,8 +166,12 @@ bool Channel::take(const std::uint8_t* p, std::size_t n, double now, std::vector
         r.at += size, r.left -= size;
         if (kind & kSure) {
             answer_ = true;
-            if (id != static_cast<std::uint16_t>(had_ + 1)) continue;   // (had already, or too early: it comes again)
-            had_ = id;
+            const int ahead = static_cast<std::int16_t>(id - had_);
+            if (ahead > 1 && ahead <= 64) early_.try_emplace(id, std::move(m));
+            if (ahead != 1) continue;                                   // (had already, or one before it is missing)
+            had_ = id, out.push_back(std::move(m));
+            for (auto e = early_.find(static_cast<std::uint16_t>(had_ + 1)); e != early_.end(); e = early_.find(static_cast<std::uint16_t>(had_ + 1))) ++had_, out.push_back(std::move(e->second)), early_.erase(e);
+            continue;
         }
         out.push_back(std::move(m));
     }

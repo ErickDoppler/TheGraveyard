@@ -1,9 +1,11 @@
 // Tries the wire, the server and the rules, without a window: matchtest
+#include <map>
 #include <chrono>
 #include <cstdio>
 #include <memory>
 #include <thread>
 
+#include "bots.hpp"
 #include "health.hpp"
 #include "match.hpp"
 
@@ -138,11 +140,11 @@ static void wire() {
     // hits: all arrive, once, in their order; and not faster than the guns
     int sent = 0;
     double next = 0.0;
-    step(8.0, true, [&](double t) { if (t > next && sent < 40) next = t + 0.145, of[1]->hit(2, static_cast<std::uint8_t>(sent++ % 38), 7); });
-    OK(hits[static_cast<std::size_t>(kOf[2])] == 40 && wrongOrder == 0, "40 hits at the guns' pace arrive once each and in order (%d, %d wrong)", hits[static_cast<std::size_t>(kOf[2])], wrongOrder);
+    step(8.0, true, [&](double t) { if (t > next && sent < 160) next = t + 0.036, of[1]->hit(2, static_cast<std::uint8_t>(sent++ % 38), 7); });
+    OK(hits[static_cast<std::size_t>(kOf[2])] == 160 && wrongOrder == 0, "160 hits at the guns' pace arrive once each and in order (%d, %d wrong)", hits[static_cast<std::size_t>(kOf[2])], wrongOrder);
     for (int k = 0; k < 200; ++k) of[1]->hit(3, 1, 1);
     step(2.0, true);
-    OK(hits[static_cast<std::size_t>(kOf[3])] < 30, "200 at once do not: %d pass", hits[static_cast<std::size_t>(kOf[3])]);
+    OK(hits[static_cast<std::size_t>(kOf[3])] < 90, "200 at once do not: %d pass", hits[static_cast<std::size_t>(kOf[3])]);
 
     of[4]->state(net::Bytes{1, 2, 3});
     of[2]->dead(1, Cause::Shot);          // hit by 1
@@ -168,6 +170,56 @@ static void wire() {
     int told = 0;
     for (auto& c : all) told += c->is() == Client::Is::Failed && c->why() == "The server has closed";
     OK(told > 20, "the server closes and says so (%d of 31 heard it, the others will notice)", told);
+}
+
+static void flocks() {
+    Rules rules;
+    rules.port = 27985, rules.seed = 5;
+    Server server;
+    OK(server.start(rules), "the server");
+    net::Address at;
+    net::resolve("127.0.0.1", 27985, at);
+    Client c[4];
+    struct Is { int alive = -1, many = 0, after = kNobody, by = kNobody; };
+    std::map<int, Is> knows[4];
+    const auto step = [&](double s) {
+        for (const double from = now(); now() - from < s;) {
+            for (int k = 0; k < 4; ++k) { c[k].tick(now()); for (; !c[k].told.empty(); c[k].told.pop_front()) if (const Told& t = c[k].told.front(); t.kind == kFlock) knows[k][t.part] = {static_cast<int>(t.at.x), static_cast<int>(t.at.y), t.who, t.by}; }
+            std::this_thread::sleep_for(std::chrono::milliseconds(4));
+        }
+    };
+    for (int k = 0; k < 3; ++k) c[k].join(at, "Bird " + std::to_string(k), 0, 0, "");
+    step(1.0);
+    const std::uint32_t one = flockOf(-3, 7), two = kSwarms + 1;
+    const auto all = [&](int n, std::uint32_t id, int alive, int after) { bool ok = true; for (int k = 0; k < n; ++k) { const Is i = knows[k][static_cast<int>(id)]; ok = ok && i.alive == alive && i.after == after; } return ok; };
+    c[0].bird(one, true), step(0.3);
+    OK(knows[1].empty(), "a flock nobody has been near to is nobody's affair");
+    c[1].near_({{one, 11}, {two, 130}}), step(0.3);
+    OK(knows[0].empty(), "one that is whole and quiet needs no word");
+    c[0].bird(one, true), step(0.3);
+    OK(all(3, one, 10, c[0].me()) && knows[2][static_cast<int>(one)].many == 11, "one of eleven shot: ten are left, after who did it, and everybody knows");
+    c[1].bird(one, false), step(0.3);
+    OK(all(3, one, 9, c[0].me()), "another flown into: nine, after the same");
+    c[1].calm(one), step(0.3);
+    OK(all(3, one, 9, c[0].me()), "only whom they are after can lose them");
+    c[1].bird(one, true), step(0.3);
+    OK(all(3, one, 8, c[1].me()), "somebody else shoots one: now they are after that one");
+    c[1].calm(one), step(0.3);
+    OK(all(3, one, 8, kNobody), "it has lost them");
+    c[2].bird(two, true), c[0].bird(two, true), step(0.3);
+    OK(all(3, two, 128, knows[0][static_cast<int>(two)].after) && knows[0][static_cast<int>(two)].after != kNobody, "two shoot at once: both count");
+    const int after = knows[0][static_cast<int>(two)].after;
+    for (int k = 0; k < 3; ++k) if (c[k].me() == after) c[k].dead(kNobody, Cause::Crashed);
+    step(0.3);
+    OK(all(3, two, 128, kNobody), "whom they were after is dead: they are quiet");
+    c[3].join(at, "Late", 0, 0, ""), step(1.0);
+    OK(all(4, one, 8, kNobody) && all(4, two, 128, kNobody), "who comes later is told of both");
+    for (int k = 0; k < 14; ++k) c[k % 3].bird(one, false);
+    step(0.4);
+    OK(all(4, one, 0, kNobody), "none is less than none");
+    for (int k = 0; k < 200; ++k) c[3].bird(two, false);
+    step(0.5);
+    OK(knows[0][static_cast<int>(two)].alive > 100, "nobody kills two hundred at once: %d left", knows[0][static_cast<int>(two)].alive);
 }
 
 static void gifts() {
@@ -388,14 +440,218 @@ static void crafts() {
     OK(holds && burst && std::abs(t - 300.0f) < 0.5f && d.on(biplane::kCabane) && !h.pilotDead(), "the fish: three holes, the fourth shatters the bowl, and they live %.0f s; Health fills it again", static_cast<double>(t));
 }
 
+// ---- the computer's pilots ----
+// A land of our own for them: a hill, a bay, and great boxes that stand about like the wrecks do.
+struct Yard : graveyard::Air {
+    struct Box { mc::Vec3 lo, hi; };
+    std::vector<Box> boxes;
+    graveyard::biplane::Shape shapes[graveyard::biplane::kCrafts];
+    graveyard::Solid solids[graveyard::biplane::kCrafts];
+    Yard() {
+        for (int k = 0; k < graveyard::biplane::kCrafts; ++k) solids[k].keep(k ? graveyard::biplane::buildOther(k, shapes[k]) : graveyard::biplane::build(shapes[k]), shapes[k]);
+        mc::Rng r(5);
+        for (int k = 0; k < 90; ++k) { const mc::Vec3 at{r.range(-2600.0f, 2600.0f), 0.0f, r.range(-2600.0f, 2600.0f)}, half{r.range(20.0f, 160.0f), 0.0f, r.range(20.0f, 160.0f)}; boxes.push_back({at - half + mc::Vec3{0.0f, -20.0f, 0.0f}, at + half + mc::Vec3{0.0f, r.range(40.0f, 260.0f), 0.0f}}); }
+    }
+    void refresh() override {}
+    float ground(float x, float z) override { return 12.0f + 120.0f * std::exp(-(x * x + (z - 900.0f) * (z - 900.0f)) / 4.0e5f) - 0.02f * std::max(x - 1200.0f, 0.0f); }
+    float sea(float x, float z) override { return ground(x, z) < 0.0f ? 0.5f * std::sin(x * 0.05f) : -1000.0f; }
+    static bool in(const Box& b, mc::Vec3 p) { return p.x > b.lo.x && p.x < b.hi.x && p.y > b.lo.y && p.y < b.hi.y && p.z > b.lo.z && p.z < b.hi.z; }
+    void around(mc::Vec3 p, float r, std::vector<int>& who) override { who.clear(); for (std::size_t k = 0; k < boxes.size(); ++k) if (const mc::Vec4 b = ball(static_cast<int>(k)); mc::length(mc::Vec3{b.x, b.y, b.z} - p) < b.w + r) who.push_back(static_cast<int>(k)); }
+    bool wall(mc::Vec3 p, const std::vector<int>& who) override { for (const int k : who) { const Box& b = boxes[static_cast<std::size_t>(k)]; if (in({b.lo - mc::Vec3{8.0f, 8.0f, 8.0f}, b.hi + mc::Vec3{8.0f, 8.0f, 8.0f}}, p)) return true; } return false; }
+    bool blind(mc::Vec3, const std::vector<int>&) override { return false; }
+    mc::Vec4 ball(int k) override { const Box& b = boxes[static_cast<std::size_t>(k)]; const mc::Vec3 m = (b.lo + b.hi) * 0.5f; return {m.x, m.y, m.z, mc::length(b.hi - b.lo) * 0.5f}; }
+    bool plate(mc::Vec3 a, mc::Vec3 b, mc::Vec3* facing) override { for (const Box& x : boxes) if (in(x, b) || in(x, a)) { if (facing) *facing = mc::normalize(a - b); return true; } return false; }
+    mc::Vec3 open(mc::Vec3 p) override { p.y = std::max(p.y, 320.0f); return p; }
+    void start(float x, float z, mc::Vec3& at, float& yaw) override { at = {mc::clampf(x, -2500.0f, 2500.0f), 330.0f, mc::clampf(z, -2500.0f, 2500.0f)}, yaw = x + z; }
+    const graveyard::biplane::Shape& shape(int k) override { return shapes[k]; }
+    const graveyard::Solid& solid(int k) override { return solids[k]; }
+};
+struct Tally { float force = 0.0f; double time = 0.0, shotAt = 0.0; long counted = 0, met = 0; int kills = 0, shot = 0, bled = 0, crashed = 0, whole = 0, taken = 0, hides = 0; std::string into; };
+// So many of them against each other, much faster than the clock: who does how well.
+static std::vector<Tally> fight(Yard& yard, const std::vector<int>& skills, double seconds, std::uint64_t seed, int manner = -1, int craft = -1) {
+    using namespace game;
+    const std::size_t n = skills.size();
+    std::vector<Pilot> all(n);
+    std::vector<Tally> of(n);
+    std::vector<double> back(n, 0.0);
+    std::vector<int> fired(n, 0);
+    std::vector<double> firedAt(n, -9.0);
+    std::vector<Hanging> gifts;
+    mc::Rng r(seed);
+    for (std::size_t k = 0; k < n; ++k) { all[k].is(yard, craft >= 0 ? craft : static_cast<int>(r.below(6)), skills[k], seed * 31 + k); if (manner >= 0) all[k].manner(static_cast<Manner>(manner)); all[k].begin(r.range(-2000.0f, 2000.0f), r.range(-2000.0f, 2000.0f)); }
+    std::vector<Contact> seen(match::kPlayers);
+    std::vector<std::vector<Pilot::Hit>> hits(n);
+    int id = 0;
+    for (double t = 0.0; t < seconds; t += 1.0 / 60.0) {
+        if (static_cast<int>(t / 20.0) > id) gifts.push_back({++id, static_cast<Gift>(r.below(3)), yard.open({r.range(-2000.0f, 2000.0f), 200.0f, r.range(-2000.0f, 2000.0f)})});
+        for (std::size_t k = 0; k < n; ++k) {
+            Contact& c = seen[k];
+            c.on = all[k].flies(), c.at = all[k].plane().at.f(), c.turn = all[k].plane().own, c.vel = c.turn.forward() * all[k].plane().speed, c.damage = &all[k].damage(), c.craft = all[k].craft(), c.hurt = all[k].health().critical(all[k].damage());
+            if (all[k].volleys != fired[k]) fired[k] = all[k].volleys, firedAt[k] = t;
+            c.fires = t - firedAt[k] < 0.25;
+        }
+        for (std::size_t k = 0; k < n; ++k) {
+            const bool on = seen[k].on;
+            const auto was = all[k].plane();
+            seen[k].on = false, all[k].step(1.0f / 60.0f, t, seen, gifts, false), seen[k].on = on;
+            if (all[k].flies() && was.speed > 30.0f && was.at.y < 2390.0 && std::max(std::abs(was.at.x), std::abs(was.at.z)) < 19490.0 && all[k].plane().at.y > yard.ground(static_cast<float>(was.at.x), static_cast<float>(was.at.z)) + 12.0f && !all[k].health().critical(all[k].damage())) {   // what the turn weighed (at the end of the sky and of the coast the air itself turns everybody)
+                const mc::Vec3 a = (all[k].plane().own.forward() - was.own.forward()) * (was.speed * 60.0f / 9.81f) + mc::Vec3{0.0f, 1.0f, 0.0f};
+                of[k].force = std::max(of[k].force, mc::length(a));
+            }
+            hits[k] = std::move(all[k].hits), all[k].hits.clear();
+            for (const int g : all[k].wants) for (std::size_t j = 0; j < gifts.size(); ++j) if (gifts[j].id == g) { all[k].has(gifts[j].kind), gifts.erase(gifts.begin() + static_cast<std::ptrdiff_t>(j)), ++of[k].taken; break; }
+            all[k].wants.clear();
+        }
+        for (std::size_t k = 0; k < n; ++k) for (const Pilot::Hit& h : hits[k]) if (all[h.who].flies()) all[h.who].struck(h.part, h.cell, static_cast<std::uint8_t>(k), t);
+        for (std::size_t k = 0; k < n; ++k) {
+            std::uint8_t by;
+            Cause how;
+            if (!all[k].over(by, how)) { of[k].time += 1.0 / 60.0; continue; }
+            if (back[k] <= 0.0) {
+                back[k] = t + 3.0;
+                if (by < n) ++of[by].kills;
+                if (how == Cause::Crashed) ++of[k].crashed, of[k].whole += by >= n, of[k].into += std::string(all[k].lostTo) + (by < n ? " (shot up); " : "; "); else ++of[k].shot;
+                for (std::size_t j = 0; j < n; ++j) if (j != k) all[j].gone(static_cast<int>(k));
+            } else if (t > back[k]) back[k] = 0.0, all[k].begin(r.range(-2500.0f, 2500.0f), r.range(-2500.0f, 2500.0f));
+        }
+    }
+    for (std::size_t k = 0; k < n; ++k) of[k].counted = all[k].volleys * 2, of[k].met = all[k].met, of[k].hides = all[k].hidden;
+    return of;
+}
+static Tally sum(const std::vector<Tally>& of, int from, int to) {
+    Tally s;
+    for (int k = from; k < to; ++k) { const Tally& t = of[static_cast<std::size_t>(k)]; s.time += t.time, s.counted += t.counted, s.met += t.met, s.kills += t.kills, s.shot += t.shot, s.crashed += t.crashed, s.taken += t.taken, s.hides += t.hides, s.into += t.into; }
+    return s;
+}
+static void pilots() {
+    using namespace game;
+    static Yard yard;
+    // each skill by itself, six of them; then all four skills together
+    std::vector<std::thread> at;
+    std::vector<std::vector<Tally>> own(kSkills), mixed(24), manners(static_cast<std::size_t>(Manner::Count));
+    static thread_local int none = 0;
+    (void)none;
+    const double t0 = now();
+    for (std::size_t s = 0; s < own.size(); ++s) at.emplace_back([&, s] { own[s] = fight(yard, std::vector<int>(6, static_cast<int>(s)), 900.0, 11 + s); });
+    for (std::size_t s = 0; s < mixed.size(); ++s) at.emplace_back([&, s] { mixed[s] = fight(yard, {0, 0, 1, 1, 2, 2, 3, 3}, 700.0, 101 + s); });
+    for (std::size_t s = 0; s < manners.size(); ++s) at.emplace_back([&, s] { manners[s] = fight(yard, std::vector<int>(6, 1), 700.0, 201 + s, static_cast<int>(s)); });
+    for (std::thread& t : at) t.join();
+    std::printf("      (%.1f s for it)\n", now() - t0);
+    const auto say = [](const char* what, const Tally& t) { std::printf("      %-9s %5.1f min flown: %5ld bullets that count, %4.1f %% met, %.2f kills a minute, %d shot, %d crashed, %d gifts, %d hidings\n", what, t.time / 60.0, t.counted, 100.0 * static_cast<double>(t.met) / static_cast<double>(std::max(t.counted, 1L)), t.kills * 60.0 / t.time, t.shot, t.crashed, t.taken, t.hides); };
+    std::string into;
+    double flown = 0.0;
+    int crashed = 0, taken = 0;
+    std::printf("      six of one skill among themselves:\n");
+    for (int s = 0; s < kSkills; ++s) { const Tally t = sum(own[static_cast<std::size_t>(s)], 0, 6); say(kSkillNames[s], t), into += t.into, flown += t.time, crashed += t.crashed, taken += t.taken; }
+    std::printf("      two of each together:\n");
+    Tally of[kSkills];
+    for (int s = 0; s < kSkills; ++s) { for (const auto& m : mixed) { const Tally t = sum(m, s * 2, s * 2 + 2); of[s].time += t.time, of[s].counted += t.counted, of[s].met += t.met, of[s].kills += t.kills, of[s].shot += t.shot, of[s].crashed += t.crashed, of[s].taken += t.taken, of[s].hides += t.hides, into += t.into, flown += t.time, crashed += t.crashed, taken += t.taken; } say(kSkillNames[s], of[s]); }
+    std::printf("      six of NORMAL that shoot alike:\n");
+    const char* const names[] = {"over", "centre", "wild", "patient", "spook"};
+    for (std::size_t s = 0; s < manners.size(); ++s) say(names[s], sum(manners[s], 0, 6));
+    std::printf("      lost without a bullet: %s\n", into.c_str());
+    const auto worth = [&](int s) { return static_cast<double>(of[s].kills) / std::max(of[s].shot + of[s].crashed, 1); };
+    OK(worth(0) < worth(1) && worth(1) < worth(2) && worth(2) < worth(3), "kills for each time lost: %.2f, %.2f, %.2f, %.2f", worth(0), worth(1), worth(2), worth(3));
+    float g[kSkills] = {};
+    for (int s = 0; s < kSkills; ++s) { for (const Tally& t : own[static_cast<std::size_t>(s)]) g[s] = std::max(g[s], t.force); for (const auto& m : mixed) for (int k = 0; k < 2; ++k) g[s] = std::max(g[s], m[static_cast<std::size_t>(s * 2 + k)].force); }
+    OK(g[0] < 3.2f && g[1] < 4.2f && g[2] < 6.3f && g[3] < 10.4f, "the hardest turn of each: %.1f, %.1f, %.1f, %.1f G", static_cast<double>(g[0]), static_cast<double>(g[1]), static_cast<double>(g[2]), static_cast<double>(g[3]));
+    int whole[kSkills] = {};
+    double flew = 0.0;
+    for (int s = 0; s < kSkills; ++s) { for (const Tally& t : own[static_cast<std::size_t>(s)]) whole[s] += t.whole, flew += t.time; for (const auto& m : mixed) for (int k = 0; k < 2; ++k) whole[s] += m[static_cast<std::size_t>(s * 2 + k)].whole, flew += m[static_cast<std::size_t>(s * 2 + k)].time; }
+    std::printf("      crashed with nobody to blame: %d, %d, %d, %d in %.0f minutes\n", whole[0], whole[1], whole[2], whole[3], flew / 60.0);
+    OK(worth(0) < 0.5, "the easy ones are easy to shoot down");
+    std::printf("      one into the ground, shot up or not, in %.0f minutes\n", flown / 60.0 / std::max(crashed, 1));
+    OK((whole[0] + whole[1] + whole[2] + whole[3]) * 50.0 < flew / 60.0, "one crash that was nobody's doing in %.0f minutes of flying", flew / 60.0 / std::max(whole[0] + whole[1] + whole[2] + whole[3], 1));
+    OK(taken > 40, "%d gifts fetched", taken);
+    OK(of[3].hides > 5, "the best ones got behind something %d times", of[3].hides);
+}
+// The same as clients of a real server: they come and go, and make room.
+static void bots() {
+    using namespace game;
+    static Yard yard;
+    Rules rules;
+    rules.port = 27998, rules.kills = 500, rules.password = "rust", rules.giftEvery = 5.0;
+    Server server;
+    OK(server.start(rules), "the server");
+    net::Address to;
+    net::resolve("127.0.0.1", rules.port, to);
+    Client me;
+    me.join(to, "Anna", 0, 3, "rust");
+    Bots some;
+    some.open(yard, server, rules.port, "rust", kInsane);
+    const auto wait = [&](double s, const auto& until) { const double from = now(); while (now() - from < s && !until()) me.tick(now()), std::this_thread::sleep_for(std::chrono::milliseconds(5)); return until(); };
+    const auto here = [&] { int n = 0; for (const Player& p : me.players()) n += p.in; return n; };
+    wait(3.0, [&] { return me.is() == Client::Is::In; });
+    std::vector<std::string> names;
+    for (int k = 0; k < 8; ++k) names.push_back(some.add());
+    OK(wait(4.0, [&] { return here() == 9; }) && some.many() == 8, "eight come: %s", (names[0] + ", " + names[1] + ", " + names[2] + " ...").c_str());
+    bool alike = true, away = false;
+    unsigned crafts = 0;
+    int apart = 32;
+    for (const Player& p : me.players()) if (p.in && p.id != me.me()) {
+        crafts |= 1u << p.craft;
+        for (const Player& q : me.players()) if (q.in && q.id != me.me() && q.id != p.id) { const int d = std::abs(p.tone - q.tone); apart = std::min({apart, d, 32 - d}); }
+    }
+    OK(apart >= 2, "of eight colours, no two alike");
+    wait(2.5, [] { return false; });
+    for (const Player& p : me.players()) if (p.in && p.id != me.me()) alike = alike && p.trip > 8 && p.trip < 140, away = away || p.trip > 0;
+    OK(crafts & (crafts - 1), "of several kinds of aeroplane");
+    OK(alike && away, "their delay looks like anybody's");
+    server.forward();
+    bool hour = false;
+    OK(wait(2.0, [&] { for (const Told& t : me.told) hour = hour || (t.kind == kHour && t.at.y > 0.0f); return hour; }), "with nobody else but them the hour still goes on when asked");
+    int lost = 0, shots = 0, back = 0, taken = 0;
+    std::vector<int> was(kPlayers, -1);
+    std::vector<bool> down(kPlayers, false);
+    double shotAt = 0.0;
+    int sent = 0;
+    const double began = now();
+    wait(32.0, [&] {
+        // (whether they get each other in so short a time is chance: Anna's own bullets see to it, the pilot of the last who came, until it is lost)
+        if (now() - began > 8.0 && lost == 0 && now() - shotAt > 0.1) {
+            shotAt = now();
+            for (const Player& p : me.players()) if (Client::Seen s; p.in && p.alive && p.id != me.me() && me.seen(p.id, now(), s)) {
+                Place near_;   // (the server believes nobody who is far away)
+                near_.x = s.at.x + 300.0f, near_.y = s.at.y, near_.z = s.at.z, me.place(near_);
+                constexpr int kWhere[] = {graveyard::biplane::kPilotHead, graveyard::biplane::kHull, graveyard::biplane::kCabane};   // (the pilot, the hull, the fishes' bowl)
+                const int cell = kWhere[++sent % 3];
+                me.hit(p.id, graveyard::Health::partOf(cell, yard.shape(p.craft)), static_cast<std::uint8_t>(cell));
+                break;
+            }
+        }
+        for (; !me.told.empty(); me.told.pop_front()) lost += me.told.front().kind == kLost, taken += me.told.front().kind == kTaken;
+        for (int k = 0; k < kPlayers; ++k) { Client::Seen s; const Player& p = me.players()[static_cast<std::size_t>(k)]; if (k == me.me() || !p.in) continue; if (!p.alive) { down[static_cast<std::size_t>(k)] = true; continue; } if (down[static_cast<std::size_t>(k)]) down[static_cast<std::size_t>(k)] = false, ++back; if (me.seen(k, now(), s)) { int& w = was[static_cast<std::size_t>(k)]; if (w >= 0) shots += static_cast<std::uint16_t>(s.fired - w); w = s.fired; } }
+        return lost > 0 && back > 0 && shots > 100;
+    });
+    OK(shots > 100, "they shoot: %d volleys", shots);
+    OK(lost > 0 && back > 0, "%d lost, %d back in the air; %d gifts taken", lost, back, taken);
+    std::printf("      %s\n", some.log().c_str());
+    const std::string gone = some.remove();
+    OK(gone == names.back() && wait(2.0, [&] { return here() == 8; }), "%s leaves", gone.c_str());
+    while (some.many() < 31) some.add();
+    OK(wait(6.0, [&] { return here() == 32; }), "all places taken");
+    wait(3.0, [] { return false; });
+    std::printf("      %s\n", some.log().substr(0, 80).c_str());
+    Client she;
+    she.join(to, "Berta", 1, 9, "rust");
+    const double from = now();
+    while (now() - from < 4.0 && she.is() != Client::Is::In) she.tick(now()), me.tick(now()), std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    OK(she.is() == Client::Is::In && some.many() == 30, "one of them makes room for a person");
+    some.close();
+    OK(wait(3.0, [&] { she.tick(now()); return here() == 2; }), "they all go");
+}
+
 int main(int argc, char** argv) {
     std::setvbuf(stdout, nullptr, _IONBF, 0);
-    const std::string only = argc > 1 ? argv[1] : "";   // rules | crafts | wire | gifts: that alone, so that they can go side by side
+    const std::string only = argc > 1 ? argv[1] : "";   // rules | crafts | wire | gifts | hours | pilots | bots: that alone, so that they can go side by side
     if (only.empty() || only == "rules") rules();
     if (only.empty() || only == "crafts") crafts();
     if (only.empty() || only == "wire") wire();
+    if (only.empty() || only == "flocks") flocks();
     if (only.empty() || only == "gifts") gifts();
     if (only.empty() || only == "hours") hours();
+    if (only.empty() || only == "pilots") pilots();
+    if (only.empty() || only == "bots") bots();
     std::printf(failed ? "%d FAILED\n" : "all is well\n", failed);
     return failed != 0;
 }

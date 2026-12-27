@@ -41,11 +41,21 @@ enum Kind : std::uint8_t {
     kGift,           // server: something hangs in the air there to pick up
     kTake,           // client: I have flown into that one
     kTaken,          // server: so and so has it
-    kHour            // server: the hour everybody has, and in how many seconds the sky gets there
+    kHour,           // server: the hour everybody has, and in how many seconds the sky gets there
+    kSeen,           // client: these flocks are within two kilometres of me
+    kBird,           // client: one of that flock is dead, shot by me or run into
+    kCalm,           // client: that flock has lost me
+    kFlock           // server: so many of that flock are left, and whom they are after
 };
 enum class Gift : std::uint8_t { Health, Toolbox, Shield };
 inline constexpr float kGiftNear = 5000.0f;        // half way between two who are no further apart than this
 inline constexpr double kGiftEvery = 60.0;         // so often one
+// The flocks are the same in every game, by the same dice; the server knows of one only what has happened to it: how many are left and whom they are after. Which of them are
+// dead, and where each flies, is every game's own affair.
+inline constexpr float kFlockSquare = 640.0f;      // a flock keeps to its square: the number is the square's, two halves
+inline constexpr float kFlockSeen = 2000.0f;       // only those that somebody has had so near are the server's affair
+inline constexpr std::uint32_t kSwarms = 0x7FFF0000u;   // and those that go round the graveyard have these
+inline std::uint32_t flockOf(int i, int j) { return static_cast<std::uint32_t>(static_cast<std::uint16_t>(static_cast<std::int16_t>(i))) << 16 | static_cast<std::uint16_t>(static_cast<std::int16_t>(j)); }
 enum class Cause : std::uint8_t { Shot, Bled, Exploded, Crashed, Left };
 
 // Where one is and what it does, twenty times a second. 41 bytes.
@@ -79,15 +89,17 @@ public:
     bool start(const Rules& rules, std::string* why = nullptr);
     void stop();
     bool running() const { return on_; }
-    void forward() { ++forward_; }                 // an hour on, at once: only while no more than one is here
+    void forward() { ++forward_; }                 // an hour on, at once: only while no more than one is here (the computer's pilots do not mind)
+    void ours(std::uint64_t own) { const std::lock_guard hold(oursLock_); ours_.push_back(own); }   // who comes with this number is one of the computer's
 private:
     struct One {
         Player is;
         net::Address at;
         net::Channel talk;
         Place place;
-        bool placed = false, welcomed = false;
-        double hitCredit = 0.0, diedAt = 0.0;
+        bool placed = false, welcomed = false, bot = false;
+        float road = 0.0f;                         // (a bot is as far away as other people are: on the board nothing tells it from them)
+        double hitCredit = 0.0, diedAt = 0.0, birdCredit = 0.0;
         net::Bytes state;
         std::uint64_t hitBy = 0, own = 0;          // who has hit it since it started, a bit each; and the number it came with
     };
@@ -114,12 +126,20 @@ private:
     bool changed_ = false;
     struct Hanging { std::uint16_t id; Gift kind; mc::Vec3 at; };
     std::vector<Hanging> gifts_;
+    struct Flock { std::uint8_t many = 0, alive = 0, after = kNobody; double until = 0.0, died = 0.0, seen = 0.0; };
+    std::map<std::uint32_t, Flock> flocks_;        // those that somebody has been near to
+    double flocksAt_ = 0.0;
+    void flocks();                                 // who has had enough; and new ones for the dead, by and by
+    void quiet(int after);                         // that one is gone: nobody is after them any more
+    static void say(net::Writer& w, std::uint32_t id, const Flock& f, std::uint8_t by) { w.put(id), w.put(f.many), w.put(f.alive), w.put(f.after), w.put(by); }
     net::Bytes said(const Hanging& g) const;
     std::uint16_t giftNext_ = 1;
     double giftAt_ = 0.0;
     void hours();
     net::Bytes said(float seconds) const;
     std::atomic<int> forward_{0};
+    std::mutex oursLock_;
+    std::vector<std::uint64_t> ours_;
     float hour_ = 8.0f;
     double hourAt_ = 0.0;
 };
@@ -128,7 +148,7 @@ private:
 struct Told {                                      // what has come, in its order
     std::uint8_t kind = 0, who = kNobody, by = kNobody;
     Cause how = Cause::Shot;
-    int part = 0;                                  // (of a gift: which it is)
+    int part = 0;                                  // (of a gift: which it is; of a flock too: `at` has how many are left and were, `who` whom they are after, `by` who has killed one)
     Gift gift = Gift::Health;
     mc::Vec3 at{0.0f, 0.0f, 0.0f};
     net::Bytes state;
@@ -142,6 +162,7 @@ public:
     Is is() const { return is_; }
     const std::string& why() const { return why_; }
     std::uint8_t me() const { return me_; }
+    std::uint64_t own() const { return own_; }     // the number it comes with
     std::uint64_t seed() const { return seed_; }
     int killsToWin() const { return kills_; }
     double serverTime(double now) const { return now + ahead_; }
@@ -159,6 +180,9 @@ public:
     void dead(std::uint8_t by, Cause how);
     void ready();
     void take(int gift);
+    void near_(const std::vector<std::pair<std::uint32_t, int>>& flocks);   // these have come near, of so many each
+    void bird(std::uint32_t flock, bool shot);   // one of those is dead
+    void calm(std::uint32_t flock);
 private:
     void fail(const std::string& why);
     void hello(double now);

@@ -5,6 +5,7 @@
 #include <string>
 #include <vector>
 
+#include "bots.hpp"
 #include "match.hpp"
 #include "net/router.hpp"
 #include "settings.hpp"
@@ -86,6 +87,7 @@ private:
     void field(float x, float y, float w, const std::string& label, std::string& s, std::size_t most, bool secret = false, bool digits = false);
     bool yes(float y, const std::string& label, bool& v, const char* on = "ON", const char* off = "OFF");
     bool number(float y, const std::string& label, int& v, int lo, int hi, int step, const char* unit);
+    bool swatches(float y, const std::string& label, int& v);
     bool one(float y, const std::string& label, int& v, const std::vector<std::string>& of);
 
     graveyard::World* world_ = nullptr;
@@ -94,6 +96,8 @@ private:
     Page page_ = Page::Main, back_ = Page::Main;
     match::Server server_;
     match::Client client_;
+    Bots bots_;
+    void botsGo(int by);                                // one more, one less
     net::Router router_;
     std::future<std::pair<bool, net::Address>> looked_;
     std::string note_, port_, kills_;

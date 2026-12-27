@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.25)
-project(TheGraveyard VERSION 0.2.0 LANGUAGES C CXX)
+project(TheGraveyard VERSION 0.3.0 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -65,6 +65,8 @@ add_executable(TheGraveyard WIN32
   src/game/settings.cpp
   src/game/ui.cpp
   src/game/game.cpp
+  src/game/bots.cpp
+  src/game/pilot.cpp
   src/saver/world.cpp
   src/saver/biplane.cpp
   src/saver/crafts.cpp
@@ -96,7 +98,7 @@ add_executable(landtest src/world/landtest.cpp src/world/farland.cpp src/world/g
 target_include_directories(landtest PRIVATE src)
 target_compile_options(landtest PRIVATE -Wall -Wextra)
 target_link_options(landtest PRIVATE -static)
-add_executable(matchtest src/game/matchtest.cpp src/game/match.cpp src/net/net.cpp src/saver/biplane.cpp src/saver/crafts.cpp)
+add_executable(matchtest src/game/matchtest.cpp src/game/bots.cpp src/game/pilot.cpp src/game/match.cpp src/net/net.cpp src/saver/biplane.cpp src/saver/crafts.cpp)
 target_include_directories(matchtest PRIVATE src src/saver)
 target_compile_options(matchtest PRIVATE -Wall -Wextra)
 target_link_libraries(matchtest PRIVATE ws2_32 bcrypt)

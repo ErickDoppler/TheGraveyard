@@ -9,12 +9,13 @@
 #include <cstdint>
 #include <cstring>
 #include <deque>
+#include <map>
 #include <string>
 #include <vector>
 
 namespace net {
 
-inline constexpr std::uint32_t kMagic = 0x31594754u;   // "TGY1": another version of the game does not understand this one
+inline constexpr std::uint32_t kMagic = 0x32594754u;   // "TGY2": another version of the game does not understand this one
 inline constexpr std::size_t kMost = 1200;             // bytes of a datagram: goes through every road whole
 
 using Bytes = std::vector<std::uint8_t>;
@@ -89,6 +90,7 @@ private:
     struct Sure { std::uint16_t id; std::uint8_t kind; Bytes what; double sent = -1.0; bool again = false; };
     std::deque<Sure> waits_;
     std::vector<Message> now_;
+    std::map<std::uint16_t, Message> early_;   // of theirs, come before one that is still missing
     std::uint16_t nextOut_ = 1, had_ = 0;      // the last of theirs that has come, in its order
     std::uint32_t token_ = 0;
     double heard_ = 0.0, lastSent_ = -1.0;

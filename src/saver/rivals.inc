@@ -27,51 +27,8 @@
     std::vector<Rival> rivals = std::vector<Rival>(match::kPlayers);
     std::vector<Rival> ghosts;
 
-    // Their triangles, for bullets: what is seen is what is hit.
-    struct Solid { std::vector<Vec3> at; std::vector<std::uint32_t> order; std::vector<std::pair<Vec3, float>> ball; } solids_[biplane::kCrafts];
-    void keepSolid(int craft_) {
-        Solid& s = solids_[craft_];
-        const biplane::Mesh& m = crafts[craft_];
-        s.at.clear(), s.at.reserve(m.vertices.size());
-        for (const biplane::Vertex& v : m.vertices) s.at.push_back(v.at);
-        s.order = m.indices, s.ball.assign(biplane::kRegions, {Vec3{0.0f, 0.0f, 0.0f}, -1.0f});
-        for (int r = 0; r < biplane::kRegions; ++r) {
-            const biplane::Cell& c = shapes[craft_].cells[static_cast<std::size_t>(r)];
-            Vec3 lo{1e9f, 1e9f, 1e9f}, hi{-1e9f, -1e9f, -1e9f};
-            for (int g = 0; g < (spins(r) ? 1 : 2); ++g) for (std::uint32_t k = c.from[g]; k < c.from[g] + c.many[g]; ++k) lo = minv(lo, s.at[s.order[k]]), hi = maxv(hi, s.at[s.order[k]]);
-            if (lo.x <= hi.x) s.ball[static_cast<std::size_t>(r)] = {(lo + hi) * 0.5f, length(hi - lo) * 0.5f + 0.01f};
-        }
-    }
-    static bool spins(int r) { return (r >= biplane::kBlades && r <= biplane::kCore) || r == biplane::kPilotHead; }   // (what is clear of the engine is the propeller's blur, or a flame; of the cloud, the air it is in: nothing to hit)
-    // What of it a bullet meets first between a and b, in its own frame: the cell, or -1; how far along.
-    int meets(Vec3 a, Vec3 b, const Damage& d, float spin, float& far_) const {
-        int best = -1;
-        far_ = 1.0f;
-        const biplane::Shape& shape_ = *d.shape;
-        const Solid& solid_ = solids_[&shape_ - shapes];
-        for (int r = 0; r < biplane::kRegions; ++r) {
-            const auto [mid, wide] = solid_.ball[static_cast<std::size_t>(r)];
-            if (wide < 0.0f || !d.on(r)) continue;
-            const Vec3 p = shape_.posed(r, a, spin, true), q = shape_.posed(r, b, spin, true);   // (some of it goes round: the bullet is turned back instead)
-            const Vec3 w = q - p;
-            const float t = clampf(dot(mid - p, w) / std::max(dot(w, w), 1e-9f), 0.0f, 1.0f);
-            if (const Vec3 off = p + w * t - mid; dot(off, off) > wide * wide) continue;
-            const biplane::Cell& c = shape_.cells[static_cast<std::size_t>(r)];
-            for (int g = 0; g < (spins(r) ? 1 : 2); ++g) for (std::uint32_t k = c.from[g]; k + 2 < c.from[g] + c.many[g]; k += 3) {
-                const Vec3 o = solid_.at[solid_.order[k]], u = solid_.at[solid_.order[k + 1]] - o, v = solid_.at[solid_.order[k + 2]] - o, h = cross(w, v);
-                const float e = dot(u, h);
-                if (std::abs(e) < 1e-12f) continue;
-                const Vec3 s = p - o;
-                const float x = dot(s, h) / e;
-                if (x < 0.0f || x > 1.0f) continue;
-                const Vec3 z = cross(s, u);
-                const float y = dot(w, z) / e, l = dot(v, z) / e;
-                if (y < 0.0f || x + y > 1.0f || l < 0.0f || l >= far_) continue;
-                far_ = l, best = r;
-            }
-        }
-        return best;
-    }
+    Solid solids_[biplane::kCrafts];                   // their triangles, for bullets: what is seen is what is hit
+    int meets(Vec3 a, Vec3 b, const Damage& d, float spin, float& far_) const { return solids_[d.shape - shapes].meets(a, b, d, spin, far_); }
     void sparks(Vec3 at, Vec3 v, bool much) {
         puff({at, v, Vec3{2.0f, 1.1f, 0.4f}, {}, much ? 0.7f : 0.35f, 0.0f, 1.0f, 0.0f, 0.07f, 0.0f, 0.0f, 0.0f, 1});
         for (int j = 0; j < (much ? 9 : 4); ++j) puff({at, v * 0.8f + any(11.0f), Vec3{1.9f, 0.95f, 0.30f}, {0.04f, 0.0f, 0.0f}, 0.02f, 0.0f, 1.0f, 0.0f, dust.range(0.2f, 0.7f), dust.unit(), 0.6f, 9.8f, 2});
@@ -90,24 +47,10 @@
             const int cell = meets(a, b, o.damage, o.spin, far_);
             if (cell < 0) continue;
             const Vec3 at = s.at + d * (l * far_), own = lerp(a, b, far_), way_ = normalize(b - a);
-            sparks(at, o.vel, s.counts), ++struck;
-            if (!s.counts) return true;
+            sparks(at, o.vel, true), ++struck;
             if (o.damage.shape->jets && length(to) < 700.0f) cry(false);
-            const auto say = [&](int part) { struckOthers.push_back({o.id, static_cast<std::uint8_t>(part), static_cast<std::uint8_t>(cell)}); };
-            const std::uint8_t part = Health::partOf(cell, *o.damage.shape);
-            const biplane::Shape& shape_ = *o.damage.shape;
-            if (part == Health::Upper) say(own.y < shape_.waist ? Health::Lower : Health::Upper);
-            else say(part);
-            if (part == Health::Fuselage && shape_.legsLo.x < shape_.legsHi.x) {            // the hull's sheet is thin: behind it sits somebody
-                const Vec3 lo = shape_.legsLo, hi = shape_.legsHi;
-                float t0 = 0.0f, t1 = 1.6f;
-                for (int k = 0; k < 3; ++k) {
-                    const float p = k == 0 ? own.x : k == 1 ? own.y : own.z, w = k == 0 ? way_.x : k == 1 ? way_.y : way_.z, u = k == 0 ? lo.x : k == 1 ? lo.y : lo.z, v = k == 0 ? hi.x : k == 1 ? hi.y : hi.z;
-                    if (std::abs(w) < 1e-6f) { if (p < u || p > v) t1 = -1.0f; continue; }
-                    t0 = std::max(t0, std::min((u - p) / w, (v - p) / w)), t1 = std::min(t1, std::max((u - p) / w, (v - p) / w));
-                }
-                if (t0 < t1 && t1 > 0.0f) say(Health::Lower);
-            }
+            int parts[2];
+            for (int k = 0, n = partsMet(cell, own, way_, *o.damage.shape, parts); k < n; ++k) struckOthers.push_back({o.id, static_cast<std::uint8_t>(parts[k]), static_cast<std::uint8_t>(cell)});
             return true;
         }
         return false;
@@ -186,27 +129,28 @@
     int gifts = 0, giftLast = 0, wanes = 0;
     static Vec3 giftColour(match::Gift k) { return k == match::Gift::Health ? Vec3{1.00f, 0.16f, 0.13f} : k == match::Gift::Toolbox ? Vec3{1.00f, 0.62f, 0.14f} : Vec3{0.20f, 0.62f, 1.00f}; }
     // Open air: nothing within thirty metres, well over the ground, and nothing but sky above it (a ship's hold is empty too).
-    bool openAir(Vec3 p) const {
-        if (p.y < std::max(groundAt(p.x, p.z), 0.0f) + 45.0f || wall(p)) return false;
+    bool openAir(Vec3 p) const { return openAir(p, about, [&](float x, float z) { return groundAt(x, z); }); }
+    template <class Ground> bool openAir(Vec3 p, const std::vector<int>& who, const Ground& ground_) const {
+        if (p.y < std::max(ground_(p.x, p.z), 0.0f) + 45.0f || wallOf(p, who)) return false;
         for (int k = 0; k < 26; ++k) {
             const float y = 1.0f - 2.0f * (static_cast<float>(k) + 0.5f) / 26.0f, s = std::sqrt(1.0f - y * y), a = 2.39996f * static_cast<float>(k);
-            for (const float r : {8.0f, 16.0f, 24.0f, 32.0f}) if (const Vec3 q = p + Vec3{std::cos(a) * s, y, std::sin(a) * s} * r; wall(q) || q.y < groundAt(q.x, q.z)) return false;
+            for (const float r : {8.0f, 16.0f, 24.0f, 32.0f}) if (const Vec3 q = p + Vec3{std::cos(a) * s, y, std::sin(a) * s} * r; wallOf(q, who) || q.y < ground_(q.x, q.z)) return false;
         }
-        for (float h = 0.0f; h < 900.0f; h += 4.0f) if (wall(p + Vec3{0.0f, h, 0.0f})) return false;
+        for (float h = 0.0f; h < 900.0f; h += 4.0f) if (wallOf(p + Vec3{0.0f, h, 0.0f}, who)) return false;
         return true;
     }
     // The nearest such place. No dice in it: every game finds the same.
-    Vec3 inTheOpen(Vec3 p) {
-        std::vector<int> own_ = about;
-        gather(p, 1300.0f);
-        p.y = std::max(p.y, std::max(groundAt(p.x, p.z), 0.0f) + 60.0f);
-        bool found = openAir(p);
+    Vec3 inTheOpen(Vec3 p) const {
+        std::vector<int> who;
+        for (std::size_t k = 0; k < lying.size(); ++k) if (length(lying[k].mid - p) < lying[k].reach + 1300.0f) who.push_back(static_cast<int>(k));
+        const auto high_ = [&](float x, float z) { return std::max(std::abs(x), std::abs(z)) < farland::kYard - farland::kSeam ? yardAt(x, z) : farland::sample(x, z, farland::small(lands.seed()), farland::Sheets::kCell).height; };   // (of the place alone, not of what is loaded now: every game and every pilot finds the same)
+        p.y = std::max(p.y, std::max(high_(p.x, p.z), 0.0f) + 60.0f);
+        bool found = openAir(p, who, high_);
         for (float r = 40.0f; r <= 1200.0f && !found; r += 40.0f) for (int k = 0; k < 24 && !found; ++k) {
             const float up = k < 8 ? 0.0f : k < 16 ? 0.6f : 0.95f, a = kTau * static_cast<float>(k % 8) / 8.0f, s = std::sqrt(1.0f - up * up);
-            if (const Vec3 q = p + Vec3{std::cos(a) * s, up, std::sin(a) * s} * r; openAir(q)) p = q, found = true;
+            if (const Vec3 q = p + Vec3{std::cos(a) * s, up, std::sin(a) * s} * r; openAir(q, who, high_)) p = q, found = true;
         }
         if (!found) p.y += 1500.0f;
-        about.swap(own_);
         return p;
     }
     void giftsHang(float dt) {

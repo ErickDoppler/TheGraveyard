@@ -46,6 +46,7 @@
 #include "vr/vr.hpp"
 #include "sticks.hpp"
 #include "world.hpp"
+#include "game/tone.hpp"
 
 using namespace mc;
 
@@ -86,7 +87,8 @@ const char* const kHelp =
     "J - the map\n"
     "Tab - the leaderboard\n"
     "Esc - the menu\n"
-    "T - an hour on: your own server, nobody else there yet\n"
+    "T - an hour on, while alone\n"
+    "F5 / F6 - computer pilots: more, less\n"
     "\n"
     "## IN THE AIR TO PICK UP\n"
     "Heart - the pilot is well again\n"
@@ -99,7 +101,7 @@ const char* const kHelp =
     "An arrow at the edge - turn there\n"
     "\n"
     "## WHAT HOLDS HOW MUCH\n"
-    "One bullet in four hurts: the bright one\n"
+    "Every bullet hurts: 28 a second\n"
     "Wing, a section - 3; its root has a fuel tank\n"
     "Fuselage - 10, Engine - 5, a blade - 2\n"
     "Pilot - 2 in the body; in the legs it only gets stiff\n"
@@ -918,7 +920,7 @@ int main(int argc, char** argv) {
             if (game.changed) {   // the settings, as they are now
                 game.changed = false;
                 const game::Settings& o = game.set;
-                world.fineness(o.detail == 0 ? 1.8f : o.detail == 1 ? 0.8f : 0.0f), world.fieldOfView(static_cast<float>(o.view)), world.marksWide(static_cast<float>(o.marks) * 0.01f), world.shakes(static_cast<float>(o.shake) * 0.01f), world.onePass(o.onePass || onePass);
+                world.fineness(o.detail == 0 ? 1.8f : o.detail == 1 ? 0.8f : 0.0f), world.fieldOfView(static_cast<float>(o.view)), world.marksWide(static_cast<float>(o.marks) * 0.01f), world.marksAre(match::markOf(o.aimMark), match::markOf(o.noseMark)), world.shakes(static_cast<float>(o.shake) * 0.01f), world.onePass(o.onePass || onePass);
                 comfort = o.comfort, mouseFlies = o.mouseFlies;
                 sound.engine = static_cast<float>(o.engine) * 0.01f, sound.wind = static_cast<float>(o.wind) * 0.01f, sound.guns = static_cast<float>(o.guns) * 0.01f;
                 if (!hidden && !sized && o.full != wasFull) SDL_SetWindowFullscreen(win, wasFull = o.full);
@@ -1304,6 +1306,7 @@ int main(int argc, char** argv) {
                 else if (!std::strcmp(c, "have")) world.have(), wait = 1;
                 else if (!std::strcmp(c, "airs")) world.airs(), wait = 1;
                 else if (!std::strcmp(c, "anger")) world.anger(), wait = 1;
+                else if (std::sscanf(c, "swarm %f", v) == 1) world.swarm(v[0]), wait = 1;
                 else if (std::sscanf(c, "gift %f,%f,%f", v, v + 1, v + 2) == 3) { const graveyard::Flyer me = world.me(); world.gift(60000 + static_cast<int>(shot), static_cast<match::Gift>(static_cast<int>(v[0])), me.at + me.turn.forward() * v[1] + me.turn.x * v[2]), wait = 1; }   // (the kind, metres ahead, to the right: only here)
                 else if (!std::strcmp(c, "ram")) world.ram(), wait = 1;
                 else if (std::sscanf(c, "ram %f", v) == 1) world.ram(v[0]), wait = 1;

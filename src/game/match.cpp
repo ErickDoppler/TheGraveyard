@@ -74,7 +74,8 @@ bool Server::start(const Rules& rules, std::string* why) {
     if (!socket_.open(rules.port, why)) return false;
     secret_.resize(32), net::random(secret_.data(), 32);
     for (One& o : ones_) o = {};
-    now_ = clockNow(), places_ = scores_ = now_, over_ = 0.0, round_ = 0, gifts_.clear(), giftNext_ = 1, giftAt_ = now_ + rules_.giftEvery, forward_ = 0, hour_ = std::fmod(std::max(rules_.hour, 0.0f), 24.0f), hourAt_ = now_ + rules_.hourStays;
+    { const std::lock_guard hold(oursLock_); ours_.clear(); }
+    now_ = clockNow(), places_ = scores_ = now_, over_ = 0.0, round_ = 0, gifts_.clear(), flocks_.clear(), flocksAt_ = now_, giftNext_ = 1, giftAt_ = now_ + rules_.giftEvery, forward_ = 0, hour_ = std::fmod(std::max(rules_.hour, 0.0f), 24.0f), hourAt_ = now_ + rules_.hourStays;
     on_ = true, thread_ = std::thread([this] { run(); });
     return true;
 }
@@ -94,7 +95,7 @@ void Server::roster() {
     w.put(n);
     for (const One& o : ones_) if (o.is.in) {
         w.put(o.is.id), w.put(o.is.craft), w.put(o.is.tone), w.put(static_cast<std::uint8_t>(o.is.alive)), w.put(static_cast<std::int16_t>(o.is.kills)), w.put(static_cast<std::int16_t>(o.is.deaths));
-        w.put(static_cast<std::uint16_t>(clampf(o.talk.trip() * 1000.0f, 0.0f, 9999.0f))), w.text(o.is.name, kNameMost);
+        w.put(static_cast<std::uint16_t>(clampf(o.bot ? o.road + 9.0f * unit() * unit() : o.talk.trip() * 1000.0f, 0.0f, 9999.0f))), w.text(o.is.name, kNameMost);
     }
     // (32 names and all: 32 x (10 + 25) and one, under what a datagram takes)
     all(kRoster, w.to);
@@ -121,11 +122,30 @@ Bytes Server::said(float seconds) const { Writer w; w.put(hour_), w.put(seconds)
 // The day goes on by itself, two hours at a time; and an hour at a time as its owner likes, until somebody else is here.
 void Server::hours() {
     int here = 0;
-    for (const One& o : ones_) here += o.is.in;
+    for (const One& o : ones_) here += o.is.in && !o.bot;
     const int asked = forward_.exchange(0);
     if (asked > 0 && here < 2) hour_ = std::fmod(hour_ + static_cast<float>(asked), 24.0f), hourAt_ = now_ + rules_.hourStays, all(kHour, said(1.5f * static_cast<float>(asked)));
     if (now_ > hourAt_) { constexpr float kGoes = 14.0f; hour_ = std::fmod(hour_ + 2.0f, 24.0f), hourAt_ = now_ + static_cast<double>(kGoes) + rules_.hourStays, all(kHour, said(kGoes)); }
 }
+// A flock is angry for a minute or so after the last shot.
+void Server::flocks() {
+    if (now_ - flocksAt_ < 0.5) return;
+    flocksAt_ = now_;
+    for (auto it = flocks_.begin(); it != flocks_.end();) {
+        auto& [id, f] = *it;
+        bool tell = false;
+        if (f.after != kNobody && now_ > f.until) f.after = kNobody, tell = true;
+        if (f.alive < f.many && f.after == kNobody && now_ - f.died > 900.0) {   // others in the place of the dead, where nobody sees them come
+            bool whole = true;
+            const float x = (static_cast<float>(static_cast<std::int16_t>(id >> 16)) + 0.5f) * kFlockSquare, z = (static_cast<float>(static_cast<std::int16_t>(id & 0xFFFFu)) + 0.5f) * kFlockSquare;
+            if (id < kSwarms || id > kSwarms + 0xFFFFu) for (const One& o : ones_) whole = whole && !(o.is.in && o.is.alive && std::hypot(o.place.x - x, o.place.z - z) < 3500.0f);
+            if (whole) f.alive = f.many, tell = true;
+        }
+        if (tell) { Writer w; say(w, id, f, kNobody), all(kFlock, w.to); }
+        ++it;
+    }
+}
+void Server::quiet(int after) { for (auto& [id, f] : flocks_) if (f.after == after) { f.after = kNobody; Writer w; say(w, id, f, kNobody), all(kFlock, w.to); } }
 Bytes Server::said(const Hanging& g) const { Writer w; w.put(g.id), w.put(static_cast<std::uint8_t>(g.kind)), w.put(g.at.x), w.put(g.at.y), w.put(g.at.z); return w.to; }
 // Half way between two of them, any two that are near enough. What stands there the server does not know: every game moves it out of a hull by the same rule, to the same place.
 void Server::gift() {
@@ -144,7 +164,7 @@ void Server::gift() {
 void Server::lost(One& who, std::uint8_t by, Cause how) {
     if (!who.is.alive) return;
     if (by >= kPlayers || by == who.is.id || !(who.hitBy >> by & 1u) || !ones_[by].is.in) by = kNobody;
-    who.is.alive = false, who.diedAt = now_, ++who.is.deaths;
+    who.is.alive = false, who.diedAt = now_, ++who.is.deaths, quiet(who.is.id);
     if (over_ <= 0.0) { if (by != kNobody) ++ones_[by].is.kills; else --who.is.kills; }
     Writer w;
     w.put(who.is.id), w.put(by), w.put(static_cast<std::uint8_t>(how)), all(kLost, w.to);
@@ -156,6 +176,7 @@ void Server::leave(int k) {
     const std::uint64_t bit = std::uint64_t{1} << k;
     o = {};
     for (One& other : ones_) other.hitBy &= ~bit;   // (who comes next into this place has hit nobody)
+    quiet(k);
     Writer w;
     w.put(static_cast<std::uint8_t>(k)), w.put(kNobody), w.put(static_cast<std::uint8_t>(Cause::Left)), all(kLost, w.to);
     roster();
@@ -182,6 +203,13 @@ void Server::hello(const net::Address& from, Reader& r) {
     }
     if (!net::same(answer, net::keyed(rules_.password, proof(number_, own)))) { refuse(from, "The password is not right"); return; }
     for (std::size_t k = 0; k < ones_.size(); ++k) if (ones_[k].is.in && ones_[k].at == from) leave(static_cast<int>(k));   // (it began anew)
+    bool bot = false;
+    { const std::lock_guard hold(oursLock_); if (const auto it = std::find(ours_.begin(), ours_.end(), own); it != ours_.end()) bot = true, ours_.erase(it); }
+    if (!bot && std::all_of(ones_.begin(), ones_.end(), [](const One& o) { return o.is.in; })) {   // people before the computer's pilots: the least of them goes
+        int least = -1;
+        for (std::size_t k = 0; k < ones_.size(); ++k) if (ones_[k].bot && (least < 0 || ones_[k].is.kills < ones_[static_cast<std::size_t>(least)].is.kills)) least = static_cast<int>(k);
+        if (least >= 0) refuse(ones_[static_cast<std::size_t>(least)].at, "Somebody else needs the place"), leave(least);
+    }
     for (std::size_t k = 0; k < ones_.size(); ++k) {
         One& o = ones_[k];
         if (o.is.in) continue;
@@ -191,12 +219,15 @@ void Server::hello(const net::Address& from, Reader& r) {
         o.is.in = o.welcomed = true, o.is.id = static_cast<std::uint8_t>(k), o.is.craft = craft, o.is.tone = tone & 31, o.at = from, o.talk.reset(token), o.is.name = name;
         // two of one name: the second gets a number
         for (int n = 2;; ++n) { bool twice = false; for (const One& e : ones_) twice = twice || (&e != &o && e.is.in && e.is.name == o.is.name); if (!twice) break; o.is.name = name.substr(0, kNameMost - 4) + " " + std::to_string(n); }
-        o.own = own, hi(o);
+        o.own = own, o.bot = bot, o.road = 18.0f + 70.0f * unit() * unit(), hi(o);
         Writer w;
         w.put(o.is.id), w.put(rules_.seed), w.put(static_cast<std::uint16_t>(rules_.kills)), w.put(now_), o.talk.sure(kWelcome, w.to);
         for (const One& e : ones_) if (&e != &o && e.is.in && e.is.alive && !e.state.empty()) { Writer s; s.put(e.is.id), s.raw(e.state.data(), e.state.size()), o.talk.sure(kState, s.to); }
         o.talk.sure(kHour, said(0.0f));
         for (const Hanging& g : gifts_) o.talk.sure(kGift, said(g));
+        Writer birds;
+        for (const auto& [id, f] : flocks_) { if (f.alive == f.many && f.after == kNobody) continue; say(birds, id, f, kNobody); if (birds.to.size() > 900) o.talk.sure(kFlock, birds.to), birds.to.clear(); }
+        if (!birds.to.empty()) o.talk.sure(kFlock, birds.to);
         // (its heard time is now, by a packet of its own that never came)
         roster(), begin(o), o.diedAt = now_;
         return;
@@ -244,6 +275,45 @@ void Server::told(One& o, const net::Message& m) {
             w.put(id), w.put(o.is.id), w.put(static_cast<std::uint8_t>(g->kind)), gifts_.erase(g), all(kTaken, w.to);
             break;
         }
+        case kSeen:
+            while (r.left > 0 && r.good) {
+                const auto id = r.get<std::uint32_t>();
+                const auto many = r.get<std::uint8_t>();
+                if (!r.good || !many || many > 200) break;
+                if (flocks_.size() >= 8000 && !flocks_.count(id)) {   // the one nobody has been near to for longest, of those nothing has happened to
+                    auto old = flocks_.end();
+                    for (auto e = flocks_.begin(); e != flocks_.end(); ++e) if (e->second.alive == e->second.many && e->second.after == kNobody && (old == flocks_.end() || e->second.seen < old->second.seen)) old = e;
+                    if (old == flocks_.end()) break;
+                    flocks_.erase(old);
+                }
+                Flock& f = flocks_[id];
+                if (!f.many) f.many = f.alive = many;
+                f.seen = now_;
+            }
+            break;
+        case kBird: {
+            const auto id = r.get<std::uint32_t>();
+            const auto shot = r.get<std::uint8_t>();
+            const auto it = flocks_.find(id);
+            if (!r.good || it == flocks_.end() || !it->second.alive || o.birdCredit < 1.0) break;
+            o.birdCredit -= 1.0;
+            Flock& f = it->second;
+            --f.alive, f.died = now_;
+            if (shot && o.is.alive) f.after = o.is.id, f.until = now_ + 45.0 + 30.0 * static_cast<double>(unit());   // (whoever shot the last of them has them after them)
+            if (!f.alive) f.after = kNobody;
+            Writer w;
+            say(w, id, f, o.is.id), all(kFlock, w.to);
+            break;
+        }
+        case kCalm: {
+            const auto id = r.get<std::uint32_t>();
+            const auto f = flocks_.find(id);
+            if (!r.good || f == flocks_.end() || f->second.after != o.is.id) break;
+            f->second.after = kNobody;
+            Writer w;
+            say(w, id, f->second, kNobody), all(kFlock, w.to);
+            break;
+        }
         case kBye: leave(o.is.id); break;
         default: break;
     }
@@ -274,7 +344,7 @@ void Server::run() {
         net::Address from;
         for (int k = 0, n; k < 4000 && (n = socket_.receive(from, room.data(), room.size())) >= 0; ++k) if (n > 0) hear(from, room.data(), static_cast<std::size_t>(n));
         for (One& o : ones_) if (o.is.in) {
-            o.hitCredit = std::min(o.hitCredit + (now_ - was) * 7.5, 6.0);
+            o.hitCredit = std::min(o.hitCredit + (now_ - was) * 30.0, 24.0), o.birdCredit = std::min(o.birdCredit + (now_ - was) * 8.0, 16.0);
             if (now_ - std::max(o.talk.heard(), o.diedAt) > kGone && now_ - o.talk.heard() > kGone) leave(o.is.id);
         }
         if (over_ > 0.0 && now_ > over_) {   // a new match
@@ -282,10 +352,10 @@ void Server::run() {
             Writer w;
             w.put(kNobody), all(kOver, w.to);
             for (One& o : ones_) o.is.kills = o.is.deaths = 0, o.is.alive = false, o.placed = false;
-            for (One& o : ones_) if (o.is.in) begin(o);
+            for (One& o : ones_) if (o.is.in) quiet(o.is.id), begin(o);
             roster();
         }
-        gift(), hours();
+        gift(), hours(), flocks();
         if (now_ - places_ >= static_cast<double>(kTick)) {
             places_ = now_ - places_ > 0.5 ? now_ : places_ + static_cast<double>(kTick), ++beat;
             for (One& to : ones_) if (to.is.in) {
@@ -333,6 +403,14 @@ void Client::state(Bytes b) { if (is_ == Is::In) talk_.sure(kState, std::move(b)
 void Client::hit(std::uint8_t who, std::uint8_t part, std::uint8_t cell) { Writer w; w.put(who), w.put(part), w.put(cell); if (is_ == Is::In) talk_.sure(kHit, w.to); }
 void Client::dead(std::uint8_t by, Cause how) { Writer w; w.put(by), w.put(static_cast<std::uint8_t>(how)); if (is_ == Is::In) talk_.sure(kDead, w.to); placed_ = false; }
 void Client::take(int gift) { Writer w; w.put(static_cast<std::uint16_t>(gift)); if (is_ == Is::In) talk_.sure(kTake, w.to); }
+void Client::near_(const std::vector<std::pair<std::uint32_t, int>>& flocks) {
+    Writer w;
+    const auto go = [&] { if (is_ == Is::In && !w.to.empty()) talk_.sure(kSeen, w.to); w.to.clear(); };
+    for (const auto& [id, many] : flocks) { w.put(id), w.put(static_cast<std::uint8_t>(many)); if (w.to.size() > 900) go(); }
+    go();
+}
+void Client::bird(std::uint32_t flock, bool shot) { Writer w; w.put(flock), w.put(static_cast<std::uint8_t>(shot)); if (is_ == Is::In) talk_.sure(kBird, w.to); }
+void Client::calm(std::uint32_t flock) { Writer w; w.put(flock); if (is_ == Is::In) talk_.sure(kCalm, w.to); }
 void Client::ready() { if (is_ == Is::In) talk_.sure(kReady, {}); }
 
 void Client::tick(double now) {
@@ -394,6 +472,12 @@ void Client::tick(double now) {
                 case kState: t.who = r.get<std::uint8_t>(); if (r.good && t.who < kPlayers) t.state.assign(r.at, r.at + r.left), told.push_back(t); break;
                 case kHit: t.by = r.get<std::uint8_t>(), t.part = r.get<std::uint8_t>(), t.at.x = static_cast<float>(r.get<std::uint8_t>()); if (r.good) told.push_back(t); break;
                 case kLost: t.who = r.get<std::uint8_t>(), t.by = r.get<std::uint8_t>(), t.how = static_cast<Cause>(r.get<std::uint8_t>()); if (r.good && t.who < kPlayers) { if (t.how == Cause::Left) tracks_[t.who] = {}; told.push_back(t); } break;
+                case kFlock:
+                    while (r.left > 0 && r.good) {
+                        t.part = static_cast<int>(r.get<std::uint32_t>()), t.at.y = static_cast<float>(r.get<std::uint8_t>()), t.at.x = static_cast<float>(r.get<std::uint8_t>()), t.who = r.get<std::uint8_t>(), t.by = r.get<std::uint8_t>();
+                        if (r.good && t.at.x <= t.at.y && (t.who < kPlayers || t.who == kNobody)) told.push_back(t);
+                    }
+                    break;
                 case kOver: t.by = r.get<std::uint8_t>(); if (r.good) winner_ = t.by, told.push_back(t); break;
                 case kHour: t.at.x = r.get<float>(), t.at.y = r.get<float>(); if (r.good && t.at.x >= 0.0f && t.at.x < 24.0f && t.at.y >= 0.0f && t.at.y < 100.0f) told.push_back(t); break;
                 case kGift: t.part = r.get<std::uint16_t>(), t.gift = static_cast<Gift>(r.get<std::uint8_t>()), t.at.x = r.get<float>(), t.at.y = r.get<float>(), t.at.z = r.get<float>(); if (r.good && t.gift <= Gift::Shield && std::isfinite(t.at.x + t.at.y + t.at.z)) told.push_back(t); break;

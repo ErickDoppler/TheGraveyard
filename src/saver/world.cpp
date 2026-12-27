@@ -25,6 +25,11 @@
 #include "game/tone.hpp"
 #include "creature.hpp"
 #include "damage.hpp"
+#include "flight.hpp"
+#include "solid.hpp"
+#include "air.hpp"
+#include <memory>
+#include <mutex>
 #include "gfx/gl.hpp"
 #include "render/wreckskin.hpp"
 #include "shaders.hpp"
@@ -53,15 +58,6 @@ using Image3DProc = void(APIENTRY*)(GLenum, GLsizei, GLenum, GLsizei, GLsizei, G
 ClipControlProc clipControl = nullptr;
 StorageProc storageMany = nullptr;
 Image3DProc image3DMany = nullptr;
-
-// Kept in doubles: ten kilometres out a float goes in steps of a millimetre, and the biplane is seen from arm's length.
-struct Spot {
-    double x = 0.0, y = 0.0, z = 0.0;
-    Vec3 f() const { return {static_cast<float>(x), static_cast<float>(y), static_cast<float>(z)}; }
-    void add(Vec3 v) { x += static_cast<double>(v.x), y += static_cast<double>(v.y), z += static_cast<double>(v.z); }
-    Vec3 from(Vec3 o) const { return {static_cast<float>(x - static_cast<double>(o.x)), static_cast<float>(y - static_cast<double>(o.y)), static_cast<float>(z - static_cast<double>(o.z))}; }
-};
-Spot spotOf(Vec3 v) { return {static_cast<double>(v.x), static_cast<double>(v.y), static_cast<double>(v.z)}; }
 
 constexpr int kLods = 5;                              // how simply one is drawn: never further from the truth than this many metres of a ship's own (world/simpler.hpp)
 constexpr float kOff[kLods] = {0.0f, 0.6f, 1.8f, 5.0f, 14.0f};
@@ -378,7 +374,7 @@ struct World::Impl {
             cells[static_cast<std::size_t>(m)].fill(s, 0, s.whole), fallen[static_cast<std::size_t>(m)].fill(s, s.whole, s.indices.size());
             step(0.0f, 0.30f, kModels);
         });
-        parallelFor(biplane::kCrafts, [&](int k) { crafts[k] = k ? biplane::buildOther(k, shapes[k]) : biplane::build(shapes[k]), keepSolid(k); });
+        parallelFor(biplane::kCrafts, [&](int k) { crafts[k] = k ? biplane::buildOther(k, shapes[k]) : biplane::build(shapes[k]), solids_[k].keep(crafts[k], shapes[k]); });
         damage.shape = &shape(), damage.fresh();
         way = yard::flight(ground), lying = yard::layout(built, ground, way);
         const int n = square.n;
@@ -500,8 +496,10 @@ struct World::Impl {
     // ---- where one can go ----
     mutable std::vector<int> about;                    // the wrecks near the biplane
     void gather(Vec3 p, float r) const { about.clear(); for (std::size_t k = 0; k < lying.size(); ++k) if (length(lying[k].mid - p) < lying[k].reach + r) about.push_back(static_cast<int>(k)); }
-    bool wall(Vec3 p) const {
-        for (const int k : about) {
+    bool wall(Vec3 p) const { return wallOf(p, about); }
+    template <class Skip> bool wallOf(Vec3 p, const std::vector<int>& who, const Skip& skip) const {
+        for (const int k : who) {
+            if (skip(k)) continue;
             const yard::Laid& l = lying[static_cast<std::size_t>(k)];
             const Vec3 d = p - l.mid;
             if (l.half > 5.0e4f && p.y < std::max(l.high, 0.0f) + 1000.0f) {
@@ -516,13 +514,17 @@ struct World::Impl {
         }
         return false;
     }
+    bool wallOf(Vec3 p, const std::vector<int>& who) const { return wallOf(p, who, [](int) { return false; }); }
     // ---- the hulls to the very plate: for what flies into one ----
     // The triangles of a wreck near by are fetched back from the card once and laid out in cells. (wall() above is of cells of twenty metres: right for keeping clear of
     // them, no good for hitting them.)
     struct Fine { int who = -1; float cell = 8.0f; std::vector<Packed> points; std::vector<std::uint32_t> order; std::unordered_map<std::uint32_t, std::vector<std::uint32_t>> at; std::uint64_t used = 0;
         static Vec3 place(const Packed& p) { return {static_cast<float>(p.at[0]) / 16.0f, static_cast<float>(p.at[1]) / 16.0f, static_cast<float>(p.at[2]) / 16.0f}; }
         Vec3 point(std::uint32_t i) const { return place(points[i]); } };
-    std::vector<Fine> fine;
+    std::vector<std::shared_ptr<Fine>> fine;
+    mutable std::mutex fineLock;                       // (the computer's pilots look at them too, from their own thread)
+    std::vector<std::shared_ptr<Fine>> fineOf() const { const std::lock_guard hold(fineLock); return fine; }
+    std::vector<Vec3> company;                         // where those are: the wrecks beside them are wanted as well
     std::uint64_t fineTurn = 0;
     static std::uint32_t cellKey(int x, int y, int z) { return static_cast<std::uint32_t>(x + 512) | static_cast<std::uint32_t>(y + 512) << 10 | static_cast<std::uint32_t>(z + 512) << 20; }
     // One at a time: copied on the card, a few frames later read, and laid out on a thread of its own. The picture never waits for it.
@@ -537,7 +539,7 @@ struct World::Impl {
         if (fetching.who >= 0) {
             if (fetching.made.valid()) {
                 if (fetching.made.wait_for(std::chrono::seconds(0)) != std::future_status::ready) return;
-                fine.push_back(fetching.made.get()), fetching.who = -1;
+                { auto f = std::make_shared<Fine>(fetching.made.get()); const std::lock_guard hold(fineLock); fine.push_back(std::move(f)); } fetching.who = -1;
             } else {
                 if (++fetching.frames < 4) return;
                 std::vector<Packed> points(fetching.points);
@@ -562,14 +564,25 @@ struct World::Impl {
             const yard::Laid& l = lying[static_cast<std::size_t>(k)];
             const float d = length(l.mid - near_) - l.reach;
             if (d > 170.0f) continue;
-            const auto it = std::find_if(fine.begin(), fine.end(), [&](const Fine& f) { return f.who == k; });
-            if (it != fine.end()) it->used = fineTurn;
+            const auto it = std::find_if(fine.begin(), fine.end(), [&](const auto& f) { return f->who == k; });
+            if (it != fine.end()) (*it)->used = fineTurn;
             else if (d < least) least = d, best = k;
         }
+        if (!company.empty()) for (std::size_t k = 0; k < lying.size(); ++k) {   // (after what we need ourselves)
+            const yard::Laid& l = lying[k];
+            if (length(l.mid - camera.f()) > l.reach + 2600.0f) continue;
+            float d = 1e9f;
+            for (const Vec3& p : company) d = std::min(d, length(l.mid - p) - l.reach);
+            if (d > 60.0f) continue;
+            const auto it = std::find_if(fine.begin(), fine.end(), [&](const auto& f) { return f->who == static_cast<int>(k); });
+            if (it != fine.end()) (*it)->used = fineTurn;
+            else if (best < 0 || (least > 1000.0f && d + 2000.0f < least)) least = d + 2000.0f, best = static_cast<int>(k);
+        }
         if (best < 0) return;
-        if (fine.size() >= 18) {
-            const auto old = std::min_element(fine.begin(), fine.end(), [](const Fine& a, const Fine& b) { return a.used < b.used; });
-            if (old->used == fineTurn) return;
+        if (fine.size() >= (company.empty() ? 18u : 30u)) {
+            const auto old = std::min_element(fine.begin(), fine.end(), [](const auto& a, const auto& b) { return a->used < b->used; });
+            if ((*old)->used == fineTurn) return;
+            const std::lock_guard hold(fineLock);
             fine.erase(old);
         }
         const Model& m = models[static_cast<std::size_t>(lying[static_cast<std::size_t>(best)].model)];
@@ -612,9 +625,11 @@ struct World::Impl {
         return f;
     }
     // From one place to another a short way off: is there plate in between? Where, and which way it faces.
-    bool strikes(Vec3 a, Vec3 b, Vec3* where = nullptr, Vec3* facing = nullptr) const {
+    bool strikes(Vec3 a, Vec3 b, Vec3* where = nullptr, Vec3* facing = nullptr) const { return strikes(fine, a, b, where, facing); }
+    bool strikes(const std::vector<std::shared_ptr<Fine>>& these, Vec3 a, Vec3 b, Vec3* where, Vec3* facing) const {
         const Vec3 mid = (a + b) * 0.5f;
-        for (const Fine& f : fine) {
+        for (const auto& f_ : these) {
+            const Fine& f = *f_;
             const yard::Laid& l = lying[static_cast<std::size_t>(f.who)];
             const Vec3 d = mid - l.mid;
             if (f.order.empty() || dot(d, d) > (l.reach + 5.0f) * (l.reach + 5.0f)) continue;
@@ -656,9 +671,52 @@ struct World::Impl {
         }
         return false;
     }
+    // The place for the computer's pilots: nothing in here changes while they fly but the sheets of the land (they have the function itself instead, cell by cell, which is the
+    // same), the known plates and the clock.
+    struct Eyes : Air {
+        const Impl& w;
+        std::vector<std::shared_ptr<Fine>> known;
+        std::unordered_map<std::uint64_t, float> heights;
+        std::uint64_t seed = 0;
+        explicit Eyes(const Impl& i) : w(i) {}
+        void refresh() override { known = w.fineOf(); if (seed != w.lands.seed() || heights.size() > 400000) seed = w.lands.seed(), heights.clear(); }
+        float land(float x, float z) {
+            constexpr float c = farland::Sheets::kCell;
+            const float u = x / c, v = z / c, fu = std::floor(u), fv = std::floor(v), a = u - fu, b = v - fv;
+            const auto at = [&](int i, int j) {
+                const std::uint64_t k = static_cast<std::uint64_t>(static_cast<std::uint32_t>(i)) << 32 | static_cast<std::uint32_t>(j);
+                if (const auto it = heights.find(k); it != heights.end()) return it->second;
+                return heights[k] = farland::sample(static_cast<float>(i) * c, static_cast<float>(j) * c, farland::small(seed), c).height;
+            };
+            const int i = static_cast<int>(fu), j = static_cast<int>(fv);
+            return (at(i, j) * (1.0f - a) + at(i + 1, j) * a) * (1.0f - b) + (at(i, j + 1) * (1.0f - a) + at(i + 1, j + 1) * a) * b;
+        }
+        float ground(float x, float z) override {
+            const float in = farland::kYard - std::max(std::abs(x), std::abs(z));
+            if (in >= farland::kSeam) return w.yardAt(x, z);
+            return in <= 0.0f ? land(x, z) : lerp(land(x, z), w.yardAt(x, z), smoothstep(0.0f, farland::kSeam, in));
+        }
+        float sea(float x, float z) override { return Impl::seaAt(x, z, w.tide.load(std::memory_order_relaxed), ground(x, z)); }
+        void around(Vec3 p, float r, std::vector<int>& who) override { who.clear(); for (std::size_t k = 0; k < w.lying.size(); ++k) if (const Vec3 d = w.lying[k].mid - p; dot(d, d) < (w.lying[k].reach + r) * (w.lying[k].reach + r)) who.push_back(static_cast<int>(k)); }
+        bool wall(Vec3 p, const std::vector<int>& who) override { return !who.empty() && w.wallOf(p, who); }
+        bool blind(Vec3 p, const std::vector<int>& who) override { return !who.empty() && w.wallOf(p, who, [&](int k) { return std::any_of(known.begin(), known.end(), [&](const auto& f) { return f->who == k; }); }); }
+        Vec4 ball(int k) override { const yard::Laid& l = w.lying[static_cast<std::size_t>(k)]; return {l.mid.x, l.mid.y, l.mid.z, l.reach}; }
+        bool plate(Vec3 a, Vec3 b, Vec3* facing) override { return w.strikes(known, a, b, nullptr, facing); }
+        Vec3 open(Vec3 p) override { return w.inTheOpen(p); }
+        void start(float x, float z, Vec3& at, float& yaw) override {   // (as fresh() has it)
+            float least = 1e18f, along_ = 0.0f;
+            const Vec3 from{x, 200.0f, z};
+            for (std::size_t k = 0; k < w.way.size(); k += 4) if (const Vec3 d = w.way[k] - from; dot(d, d) < least) least = dot(d, d), along_ = 15.0f * static_cast<float>(k);
+            along_ += 120.0f, at = w.on(along_), yaw = headingOf(w.on(along_ + 60.0f) - at);
+        }
+        const biplane::Shape& shape(int k) override { return w.shapes[k]; }
+        const Solid& solid(int k) override { return w.solids_[k]; }
+    } eyes{*this};
+    std::atomic<float> tide{0.0f};
     // The sea as the card has it (shaders.hpp's seaAt), without what heaps up against the hulls.
-    float seaAt(float x, float z) const {
-        const float t = static_cast<float>(clock), deep = clampf(-groundAt(x, z) / 34.0f, 0.0f, 1.0f);
+    float seaAt(float x, float z) const { return seaAt(x, z, static_cast<float>(clock), groundAt(x, z)); }
+    static float seaAt(float x, float z, float t, float ground_) {
+        const float deep = clampf(-ground_ / 34.0f, 0.0f, 1.0f);
         if (deep <= 0.0f) return -1000.0f;
         float h = 0.0f, len = 690.0f, tall = 1.55f, turn = -1.33f;
         const float px = x + 60.0f * std::sin(z / 1130.0f + 1.0f) + 21.0f * std::sin(z / 390.0f), pz = z + 60.0f * std::sin(x / 970.0f) + 21.0f * std::sin(x / 450.0f + 2.0f);
@@ -680,16 +738,8 @@ struct World::Impl {
     }
 
     // ---- the biplane ----
-    static float headingOf(Vec3 d) { return std::atan2(d.x, -d.z); }
-    struct Plane {
-        Spot at;
-        float yaw = 0.0f, pitch = 0.0f, roll = 0.0f, speed = 52.0f, turn = 0.0f, climb = 0.0f, throttle = 0.6f, spin = 0.0f, turnover = 1.0f, power = 1.0f;
-        Vec4 moves{0.0f, 0.0f, 0.0f, 0.0f};
-        Basis own;                                     // by hand: which way it is, with no up or down to it
-        bool loose = false;
-        Vec3 rates{0.0f, 0.0f, 0.0f};                  // nose up, right wing down, nose right: radians a second
-        Basis basis() const { return loose ? own : basisFromYawPitchRoll(yaw, pitch, roll); }
-    } plane;
+    Plane plane;
+    Vec3 aimTone{0.62f, 0.86f, 0.98f}, noseTone{1.0f, 0.80f, 0.42f};
     float aimYaw = 0.0f, aimPitch = 0.0f, aimed = 0.0f;   // the second mode: where the mouse points; how much there is to be seen of the marks
     bool joining = false, mouseFlies = false;          // on its straight way to a wreck; the mode
     struct Wreck { float along; int who; };
@@ -697,7 +747,8 @@ struct World::Impl {
     int spotNow = -1;
     bool autopilot = true;
     float along = 0.0f, untouched = 0.0f, cruise = 52.0f;
-    float nodYaw = 0.0f, nodPitch = 0.0f, nodYawRate = 0.0f, nodPitchRate = 0.0f, gazeLeft = 0.0f, blink = 0.0f, nextBlink = 2.0f, coughLeft = 35.0f, sag = 0.0f;
+    float nodYaw = 0.0f, nodPitch = 0.0f, nodYawRate = 0.0f, nodPitchRate = 0.0f, gazeLeft = 0.0f, blink = 0.0f, nextBlink = 2.0f;
+    Engine engines;
     int gazeAt = -1, coughs = 0;
     std::vector<float> seen;                           // when each was last looked at
     float sides[5] = {260.0f, 260.0f, 260.0f, 260.0f, 260.0f}, dodge = 0.0f, dodgeUp = 0.0f;
@@ -804,30 +855,8 @@ struct World::Impl {
         steer(dt, clampf((p.roll - lean) * 2.4f + 0.09f * std::sin(t * 2.3f + 0.6f) + 0.05f * std::sin(t * 5.1f), -1.0f, 1.0f), clampf((p.climb - p.pitch) * 3.2f + 0.55f * std::abs(p.turn) + 0.10f * std::sin(t * 1.7f + 2.0f), -1.0f, 1.0f), clampf(p.turn * 1.5f + 0.06f * std::sin(t * 2.9f), -1.0f, 1.0f));
         engine(dt);
     }
-    // Ailerons, elevator, rudder, the yoke: what is asked of them, right, nose up, to the right.
-    void steer(float dt, float roll, float pitch, float yaw_) {
-        const float s = 1.0f - std::exp(-dt * 9.0f);
-        Vec4& m = plane.moves;
-        m.x += (roll * 0.44f - m.x) * s, m.y += (-pitch * 0.44f - m.y) * s, m.z += (yaw_ * 0.46f - m.z) * s, m.w += (roll * 0.75f - m.w) * s;
-    }
-    // The engine: once in a minute or so it coughs.
-    void engine(float dt) {
-        Plane& p = plane;
-        const float ill = damage.engineHurt();
-        coughLeft = std::min(coughLeft, ill > 0.25f ? lerp(10.0f, 3.5f, ill) : 1e9f) - dt;
-        if (coughLeft < 0.0f && damage.engine()) ++coughs, sag = 1.0f, coughLeft = ill > 0.25f ? rng.range(3.0f, lerp(10.0f, 5.0f, ill)) : rng.range(55.0f, 85.0f);
-        alive += ((damage.engine() ? 1.0f : 0.0f) - alive) * (1.0f - std::exp(-dt * 1.6f));
-        sag = std::max(sag - dt * 1.4f, 0.0f);
-        const float stumble = sag * (0.55f + 0.45f * std::sin(sag * 31.0f));
-        p.turnover += ((0.55f + 0.75f * p.throttle) * (1.0f - 0.45f * stumble) * lerp(clampf(p.speed / 260.0f, 0.0f, 0.3f), 1.0f, alive) - p.turnover) * (1.0f - std::exp(-dt * 2.5f));
-        p.power += ((0.55f + 0.75f * p.throttle) * (1.0f - 0.85f * stumble) * alive * (0.25f + 0.75f * damage.fluid) - p.power) * (1.0f - std::exp(-dt * 14.0f));
-        p.spin = std::remainder(p.spin + p.turnover * 31.0f * dt, kTau * 100.0f);
-    }
-    static Vec3 about_(Vec3 v, Vec3 axis, float a) { const float c = std::cos(a), s = std::sin(a); return v * c + cross(axis, v) * s + axis * (dot(axis, v) * (1.0f - c)); }
-    static void roundBy(Basis& b, Vec3 axis, float a) {
-        b.x = about_(b.x, axis, a), b.y = about_(b.y, axis, a);
-        b.x = normalize(b.x), b.y = normalize(b.y - b.x * dot(b.x, b.y)), b.z = cross(b.x, b.y);
-    }
+    void steer(float dt, float roll, float pitch, float yaw_) { steers(plane, dt, roll, pitch, yaw_); }
+    void engine(float dt) { turnsOver(plane, damage, engines, alive, rng, dt), coughs = engines.coughs; }
     // By hand: it goes where its nose goes, turns the way it leans, gains speed downhill and loses it uphill; loops and rolls are all in it.
     void flyByHand(float dt, const Input& in) {
         Plane& p = plane;
@@ -836,7 +865,6 @@ struct World::Impl {
         float roll = in.roll, pitch = in.pitch, yaw_ = in.yaw;
         const float limbs = playing ? 1.0f - 0.60f * health.stiff() : 1.0f;   // (shot in the legs)
         Basis& b = p.own;
-        const float bank = std::atan2(-b.x.y, b.y.y);      // to the right
         if (in.mouseFlies) {   // the nose goes after the mouse, and the wings lean into it
             aimYaw += in.aimX * 0.0021f / lens, aimPitch = clampf(aimPitch - in.aimY * 0.0021f / lens, -1.35f, 1.35f);
             Vec3 want = basisFromYawPitch(aimYaw, aimPitch).forward();
@@ -846,40 +874,13 @@ struct World::Impl {
                 want = f * std::cos(1.0f) + (length(side) > 0.01f ? normalize(side) : b.y) * std::sin(1.0f);
                 aimYaw = headingOf(want), aimPitch = std::asin(clampf(want.y, -0.97f, 0.97f));
             }
-            const float over = std::atan2(dot(want, b.x), std::max(dot(want, f), 0.05f)), up = std::atan2(dot(want, b.y), std::max(dot(want, f), 0.05f));
-            const float turn = std::remainder(headingOf(want) - headingOf(f), kTau) * std::sqrt(std::max(1.0f - f.y * f.y, 0.0f));
-            if (roll == 0.0f) roll = clampf((clampf(turn * 2.4f, -1.25f, 1.25f) - bank) * 1.5f, -1.0f, 1.0f);
-            if (pitch == 0.0f) pitch = clampf(up * 3.2f, -1.0f, 1.0f);
-            if (yaw_ == 0.0f) yaw_ = clampf(over * 2.2f, -1.0f, 1.0f);
+            const Vec3 s = follows(b, want);
+            if (roll == 0.0f) roll = s.x;
+            if (pitch == 0.0f) pitch = s.y;
+            if (yaw_ == 0.0f) yaw_ = s.z;
         }
         roll *= limbs, pitch *= limbs, yaw_ *= limbs * limbs;
-        const float grip = clampf(p.speed / 40.0f, 0.30f, 1.15f), ease = 1.0f - std::exp(-dt * 5.0f * limbs);
-        // What is no longer there no longer steers; and the side that has lost its wing goes down.
-        const float lift_ = (damage.lift[0] + damage.lift[1]) * 0.5f, loose_ = clampf((0.62f - damage.tail) * 2.0f, 0.0f, 1.0f), tick = static_cast<float>(clock);
-        p.rates += (Vec3{pitch * 1.15f * grip * damage.elevator - loose_ * (0.55f + 0.6f * std::sin(tick * 1.7f)), roll * 2.5f * grip * damage.ailerons + (damage.lever[0] - damage.lever[1]) * 3.4f * grip, yaw_ * 0.55f * grip * damage.rudder + 0.22f * damage.askew * p.throttle * grip + (damage.lift[0] - damage.lift[1]) * 0.9f + loose_ * 0.8f * std::sin(tick * 1.1f)} - p.rates) * ease;
-        if (grounded) p.rates.y *= 0.2f;
-        roundBy(b, b.x, p.rates.x * dt), roundBy(b, b.forward(), p.rates.y * dt), roundBy(b, b.y, -p.rates.z * dt);
-        // a leaning wing carries it round; let go of, it comes slowly level
-        const float turned = 9.81f / std::max(p.speed, 22.0f) * -b.x.y * 1.15f;
-        roundBy(b, {0.0f, 1.0f, 0.0f}, -turned * dt);
-        if (roll == 0.0f && b.y.y > 0.45f && std::abs(damage.lever[0] - damage.lever[1]) < 0.1f) roundBy(b, b.forward(), b.x.y * 0.45f * dt);
-        const float t = static_cast<float>(clock);
-        roundBy(b, b.forward(), (0.020f * std::sin(t * 1.9f) + 0.014f * std::sin(t * 3.7f + 1.0f)) * dt);
-        // the sky's end, and the end of the coast: it is turned away from them (from nothing else)
-        const Vec3 f = b.forward();
-        const Vec3 level = length(cross(f, {0.0f, 1.0f, 0.0f})) > 0.05f ? normalize(cross(f, {0.0f, 1.0f, 0.0f})) : b.x;
-        if (at.y > 2400.0f && f.y > -0.1f) roundBy(b, level, -std::min((at.y - 2400.0f) * 0.004f, 1.2f) * dt);
-        if (std::max(std::abs(at.x), std::abs(at.z)) > 19500.0f) roundBy(b, {0.0f, 1.0f, 0.0f}, -clampf(std::remainder(headingOf(at * -1.0f) - headingOf(f), kTau), -0.8f, 0.8f) * dt);
-        // slow, its nose drops
-        const float slow = std::max(27.0f - p.speed, 0.0f);
-        if (slow > 0.0f && b.forward().y > -0.5f && !grounded) roundBy(b, level, -slow * 0.055f * dt);
-        const float pull = p.throttle * alive * damage.blades * (0.4f + 0.6f * p.power / std::max(0.55f + 0.75f * p.throttle, 0.1f)), whole_ = 0.72f + 0.28f * lift_;
-        const float want_ = (grounded ? 84.0f * std::max(pull - 0.06f, 0.0f) : lerp(12.0f, 24.0f, std::min(pull * 6.0f, 1.0f)) + 76.0f * pull) * (in.fast ? 1.6f : 1.0f) * whole_, hold = grounded ? 0.30f : lerp(0.13f, 0.42f, std::min(pull * 4.0f, 1.0f)) / whole_;
-        p.speed = clampf(p.speed + (want_ - p.speed) * hold * dt - 9.81f * 0.80f * b.forward().y * dt - std::abs(p.rates.x) * p.speed * 0.06f * dt - (grounded ? 1.2f * dt : 0.0f), grounded ? 0.0f : 8.0f, 185.0f);
-        // with too little wing it falls
-        fall = grounded ? 0.0f : fall * std::exp(-dt * 0.22f) + 9.81f * clampf((0.84f - lift_) / 0.60f, 0.0f, 1.0f) * dt;
-        const Vec3 go = b.forward() * (p.speed * dt) - Vec3{0.0f, (grounded ? 0.0f : slow * 0.40f + fall) * dt, 0.0f};
-        p.at.add(go);
+        const Vec3 go = flies(p, damage, {roll, pitch, yaw_}, limbs, in.fast, alive, grounded, fall, static_cast<float>(clock), dt);
         touch(dt, dt > 0.0f ? go / dt : Vec3{});
         if (perished) return;
         const float yawWas = p.yaw;
@@ -930,7 +931,7 @@ struct World::Impl {
         p = {}, p.at = spotOf(to), p.yaw = headingOf(on(along + 60.0f) - to), p.own = basisFromYawPitch(p.yaw, 0.0f), p.loose = !byItself;
         autopilot = byItself, joining = false, untouched = 0.0f, cruise = 52.0f, aimYaw = p.yaw, aimPitch = 0.0f, chaseYaw = p.yaw;
         ours = {}, health = {}, pilotLost = told_ = false, ended = {}, std::fill(std::begin(fumes), std::end(fumes), 0.0f);
-        damage.fresh(), wounds.clear(), perished = grounded = false, perishedFor = 0.0f, alive = 1.0f, fall = 0.0f, shaken = 0.0f, sag = 0.0f, coughLeft = rng.range(35.0f, 70.0f), dodge = dodgeUp = 0.0f, smoking = false;
+        damage.fresh(), wounds.clear(), perished = grounded = false, perishedFor = 0.0f, alive = 1.0f, fall = 0.0f, shaken = 0.0f, engines.sag = 0.0f, engines.coughLeft = rng.range(35.0f, 70.0f), dodge = dodgeUp = 0.0f, smoking = false;
         std::fill(std::begin(struckLately), std::end(struckLately), 0.0f);
         for (float& d : sides) d = 260.0f;
         headYaw = headPitch = 0.0f, peering = false, ++cuts_, near_ = 1.0f;
@@ -1337,6 +1338,7 @@ struct World::Impl {
     }
     void afterwards(float dt, const Input& in) {
         perishedFor += dt, alive = 0.0f;
+        if (!company.empty()) fetch(plane.at.f());
         plane.power *= std::exp(-dt * 4.0f), plane.turnover *= std::exp(-dt * 2.0f), plane.speed = 0.0f, aimed *= std::exp(-dt * 6.0f);
         if (dead_ >= 0 && dead_ < static_cast<int>(pieces.size())) plane.at = spotOf(pieces[static_cast<std::size_t>(dead_)].at), plane.at.y = std::max(plane.at.y, 0.0);
         const bool wants = in.again || in.fire || in.flares > 0 || in.roll != 0.0f || in.pitch != 0.0f || in.power != 0.0f || in.yaw != 0.0f;
@@ -1524,7 +1526,7 @@ struct World::Impl {
 
     // ---- what it leaves behind ----
     std::vector<Puff> puffs;
-    struct Shot_ { Vec3 at, vel; float age; int by = -1; bool counts = true; };   // whose: -1 ours; whether it hurts: one in four
+    struct Shot_ { Vec3 at, vel; float age; int by = -1; bool bright = true; };   // whose: -1 ours; one in four is a tracer. All of them hurt
     std::vector<Shot_> shots;
     struct Flare { Vec3 at, vel; float age, life, seed, owed; };
     std::vector<Flare> flares;
@@ -1571,13 +1573,12 @@ struct World::Impl {
                 const float l = length(s.vel) * dt;
                 const Vec3 d = normalize(s.vel);
                 if (playing && s.by < 0 && meetsRival(s, d, l)) gone = true;
-                if (!gone) for (const Beast& c : beasts) {        // one of those that fly here
+                if (!gone && !(playing && s.by >= 0)) for (const Beast& c : beasts) {        // one of those that fly here (what others hit, their games say)
                     const Vec3 o = c.at - s.at;
                     const float along_ = clampf(dot(o, d), 0.0f, l), r = c.size * 0.62f + 0.45f;
                     if (const Vec3 off = o - d * along_; dot(off, off) > r * r) continue;
                     gone = true;
-                    if (s.by < 0 && !slain.count(c.key)) enrage(c);
-                    fell(c, d * 18.0f);
+                    if (playing) shotOne(c, d * 18.0f); else { if (s.by < 0 && !slain.count(c.key)) enrage(c); fell(c, d * 18.0f); }
                     break;
                 }
                 for (float m = 0.0f; m < l && !gone; m += 6.0f) {
@@ -1638,7 +1639,7 @@ struct World::Impl {
     struct Flock { bool is = false; Vec3 mid{}; float round = 0.0f, side = 1.0f, hue = 0.0f, turn = 0.0f; int many = 0; std::uint64_t seed = 0; };
     std::unordered_map<std::int64_t, Flock> flocks;     // by the square of the coast they keep to
     static constexpr float kHome = 640.0f, kOut = 2500.0f;
-    float streamAt = 1100.0f, streamShow = 0.0f, streamHue = 0.62f;
+    float streamAt = 1100.0f, streamHue = 0.62f;
     int streamed = 0;
     const Flock& flockAt(int i, int j) {
         const std::int64_t key = (static_cast<std::int64_t>(i) << 32) ^ static_cast<std::uint32_t>(j);
@@ -1651,28 +1652,137 @@ struct World::Impl {
         const Vec3 home{(static_cast<float>(i) + r.range(0.3f, 0.7f)) * kHome, 0.0f, (static_cast<float>(j) + r.range(0.3f, 0.7f)) * kHome};
         std::vector<int> own_ = about;
         gather(home, 330.0f);
+        const auto high_ = [&](float x, float z) { return std::max(std::abs(x), std::abs(z)) < farland::kYard - farland::kSeam ? yardAt(x, z) : farland::sample(x, z, farland::small(lands.seed()), farland::Sheets::kCell).height; };   // (of the place alone, as in inTheOpen(): the same in every game)
         for (int k = 0; k < 7 && !f.is; ++k) {   // a round that goes through nothing
-            f.round = r.range(70.0f, 190.0f), f.mid = home, f.mid.y = std::max(groundAt(home.x, home.z), 0.0f) + r.range(70.0f, 210.0f) + 60.0f * static_cast<float>(k);
+            f.round = r.range(70.0f, 190.0f), f.mid = home, f.mid.y = std::max(high_(home.x, home.z), 0.0f) + r.range(70.0f, 210.0f) + 60.0f * static_cast<float>(k);
             f.is = true;
-            for (int a = 0; a < 40 && f.is; ++a) { const float w = kTau * static_cast<float>(a) / 20.0f, s = f.round + (a < 20 ? 16.0f : -16.0f); const Vec3 p = f.mid + Vec3{std::sin(w) * s, a % 2 ? 9.0f : -9.0f, std::cos(w) * s}; f.is = p.y > groundAt(p.x, p.z) + 15.0f && !wall(p); }
+            for (int a = 0; a < 40 && f.is; ++a) { const float w = kTau * static_cast<float>(a) / 20.0f, s = f.round + (a < 20 ? 16.0f : -16.0f); const Vec3 p = f.mid + Vec3{std::sin(w) * s, a % 2 ? 9.0f : -9.0f, std::cos(w) * s}; f.is = p.y > high_(p.x, p.z) + 15.0f && !wall(p); }
         }
         about.swap(own_);
         return f;
     }
-    void fell(const Beast& b, Vec3 push) {
+    // ---- the flocks of a match: how many are left of each and whom they are after is the same for everybody (the server has it), where each one flies is this game's own affair ----
+    struct Band { int many = 0, alive = 0, after = -1; };          // after: a player; kOurs: us; -1: nobody
+    static constexpr int kOurs = match::kPlayers;
+    std::unordered_map<std::uint64_t, Band> bands;                 // those the server has said something about
+    std::unordered_map<std::uint64_t, int> gone_;                  // so many of a flock are dead here
+    std::unordered_map<std::uint64_t, bool> byUs_;                 // those within two kilometres, and told
+    std::vector<std::pair<std::uint32_t, int>> cameNear;
+    std::vector<std::pair<std::uint32_t, bool>> downed;            // ours: of which flock; whether by a bullet
+    std::vector<std::uint32_t> calmed_;                            // these have lost us
+    double flockTime = 0.0, flockWant = 0.0;                       // the clock they fly by is the server's
+    void flocksAnew() { bands.clear(), gone_.clear(), byUs_.clear(), flocks.clear(), cameNear.clear(), downed.clear(), calmed_.clear(), slain.clear(), wild_.clear(); }
+    double birdTime() const { return playing ? flockTime : clock; }
+    int swarms() const { return std::max(1, static_cast<int>(std::lround(15.0 * static_cast<double>(way.size()) / 9000.0))); }
+    double swarmAt(int n) const { const double whole = 15.0 * static_cast<double>(way.size()); return std::fmod(30.0 * flockTime + whole * n / swarms(), whole); }
+    // One as it stands in its flock at this time, whoever looks.
+    Beast beast(std::uint64_t kin, std::uint64_t key, Vec3 at, Vec3 ahead, float lean, float size, float hue, float pace_, double t, Rng& r) const {
+        const float own_ = r.unit(), quick = r.range(6.2f, 8.4f) * (2.6f / size) * 0.85f, glide = smoothstep(0.35f, 0.75f, 0.5f + 0.5f * std::sin(static_cast<float>(std::fmod(t * 0.37 + static_cast<double>(own_) * 40.0, 6.283185307))));
+        hue = clampf(hue + r.range(-0.24f, 0.24f), 0.0f, 1.0f);
+        const Vec3 side = normalize(cross(ahead, {0.0f, 1.0f, 0.0f})), up = normalize(cross(side, ahead)), leaned = up * std::cos(lean) + side * std::sin(lean);
+        return {at, ahead, leaned, size, static_cast<float>(std::fmod(t * static_cast<double>(quick) + static_cast<double>(own_) * 60.0, 6.283185307179586 * 2.0)), 0.10f + 0.50f * glide, hue, own_, key, pace_, kin};
+    }
+    template <class Each> void flockFlies(const Flock& f, std::uint64_t kin, double t, const Each& each) const {
+        Rng r(f.seed);
+        for (int k = 0; k < f.many; ++k) {
+            const float size = r.range(1.7f, 3.3f), pace = 12.5f / f.round, w = f.turn + f.side * static_cast<float>(std::fmod(t * static_cast<double>(pace), 6.283185307179586)) - f.side * (11.0f * static_cast<float>((k + 1) / 2) + r.range(-3.0f, 3.0f)) / f.round;
+            const float s = f.round + (k % 2 ? 1.0f : -1.0f) * std::min(3.6f * static_cast<float>((k + 1) / 2), 15.0f), rise = r.range(-7.0f, 7.0f), beat = static_cast<float>(std::fmod(t * 0.45, 6.283185307179586 * 100.0)) + r.range(0.0f, kTau);
+            each(beast(kin, hashCombine(f.seed, static_cast<std::uint64_t>(k)), f.mid + Vec3{std::sin(w) * s, rise + 2.2f * std::sin(beat), std::cos(w) * s}, normalize(Vec3{std::cos(w) * f.side, 0.07f * std::cos(beat), -std::sin(w) * f.side}), f.side * -0.24f, size, f.hue, 12.5f, t, r));
+        }
+    }
+    static constexpr int kSwarm = 130;
+    template <class Each> void swarmFlies(int number, float at_, float hue, std::uint64_t kin, double t, const Each& each) {
+        Rng r(hashCombine(tag("SWRM"), static_cast<std::uint64_t>(number)));
+        for (int k = 0; k < kSwarm; ++k) {
+            const float back = 330.0f * std::pow(r.unit(), 1.4f), wide = 9.0f + 30.0f * std::sqrt(r.unit()), a = r.range(0.0f, kTau), size = r.range(1.7f, 3.4f), own_ = r.range(0.0f, kTau), beat = static_cast<float>(std::fmod(t * 0.40, 6.283185307179586 * 100.0)) + own_;
+            const float m = at_ - back + 5.0f * std::sin(beat * 0.6f);
+            const Vec3 p = even(m, 60.0f), go = normalize(even(m + 24.0f, 60.0f) - p), side = normalize(cross(go, {0.0f, 1.0f, 0.0f}));
+            const Vec3 at = p + side * (wide * std::cos(a) * 1.25f + 3.0f * std::sin(beat)) + Vec3{0.0f, 9.0f + wide * std::sin(a) * 0.62f + 2.0f * std::cos(beat * 0.8f), 0.0f};
+            each(beast(kin, hashCombine(tag("SWRM") + static_cast<std::uint64_t>(number) * 977u, static_cast<std::uint64_t>(k)), at, normalize(go + side * (0.10f * std::cos(beat)) + Vec3{0.0f, 0.05f * std::sin(beat * 0.8f), 0.0f}), 0.16f * std::cos(beat), size, hue, 30.0f, t, r));
+        }
+    }
+    static bool swarmIs(std::uint64_t kin) { return kin >= match::kSwarms && kin <= match::kSwarms + 0xFFFFu; }
+    static float swarmHue(int n) { return hashUnit(static_cast<std::uint64_t>(n) + 91u); }
+    // Those of a flock that live, where they are now; true: this one is in sight.
+    std::vector<std::pair<Beast, bool>> living(std::uint64_t kin) {
+        std::unordered_map<std::uint64_t, const Beast*> seen;
+        for (const Beast& b : beasts) if (b.kin == kin) seen[b.key] = &b;
+        std::vector<std::pair<Beast, bool>> all;
+        const auto one = [&](const Beast& b) {
+            if (slain.count(b.key)) return;
+            const auto s = seen.find(b.key);
+            const auto w = wild_.find(b.key);
+            all.push_back({w != wild_.end() ? w->second.is : s != seen.end() ? *s->second : b, s != seen.end()});
+            all.back().first.size = b.size;                       // (not as small as it is drawn far away)
+        };
+        if (swarmIs(kin)) { const int n = static_cast<int>(kin - match::kSwarms); swarmFlies(n, static_cast<float>(swarmAt(n)), swarmHue(n), kin, flockTime, one); }
+        else if (const Flock& f = flockAt(static_cast<std::int16_t>(kin >> 16), static_cast<std::int16_t>(kin & 0xFFFFu)); f.is) flockFlies(f, kin, flockTime, one);
+        return all;
+    }
+    // They leave their places and go for somebody: all of a flock, of a swarm the sixteen nearest.
+    void rouse(std::uint64_t kin, int after, Vec3 from_) {
+        int up = 0;
+        for (auto& [k, w] : wild_) if (w.is.kin == kin) w.after = after, w.home = false, w.merge = 0.0f, ++up;
+        if (swarmIs(kin) && up >= 8) return;
+        auto all = living(kin);
+        std::sort(all.begin(), all.end(), [&](const auto& a, const auto& b) { return length(a.first.at - from_) < length(b.first.at - from_); });
+        if (all.size() > 16 && swarmIs(kin)) all.resize(16);
+        for (const auto& [b, seen] : all) {
+            if (wild_.count(b.key)) continue;
+            Wild& w = wild_[b.key];
+            w.is = w.slot = b, w.vel = b.ahead * b.pace, w.quick = 7.3f * 0.85f * 2.6f / std::max(b.size, 1.0f), w.wait = chance_.range(0.15f, 1.6f), w.top = chance_.range(66.0f, 80.0f), w.after = after, ++up;
+        }
+        logMessage("match: flock %08x, %d of it, is after %s", static_cast<unsigned>(kin), up, after == kOurs ? "us" : std::to_string(after).c_str());
+    }
+    void shotOne(const Beast& b, Vec3 push) {                     // by our own bullet
         if (slain.count(b.key)) return;
-        slain[b.key] = clock, ++shotDown, ++cries, wild_.erase(b.key);
+        const Beast c = b;                                        // (it is in the list that rouse() looks through)
+        fell(c, push, true);
+        if (perished || pilotLost) return;
+        bands[c.kin].after = kOurs, rouse(c.kin, kOurs, c.at);    // (at once: the server will say the same)
+    }
+    // What the server says of a flock. Those shot by others fall here too: any one from its middle. True: they are after somebody else than before.
+    bool flockTold(std::uint64_t kin, int alive, int many, int after, bool quiet) {
+        const bool other = bands[kin].after != after && after >= 0;
+        bands[kin] = {many, alive, after};
+        Vec3 where = after == kOurs ? plane.at.f() : after >= 0 ? rivals[static_cast<std::size_t>(after)].at : Vec3{};
+        int lack = many - gone_[kin] - alive;
+        if (lack > 0) {
+            auto all = living(kin);
+            Vec3 mid{0.0f, 0.0f, 0.0f};
+            for (const auto& [b, seen] : all) mid += b.at * (1.0f / static_cast<float>(all.size()));
+            std::sort(all.begin(), all.end(), [&](const auto& a, const auto& b) { return length(a.first.at - mid) < length(b.first.at - mid); });
+            for (; lack > 0 && !all.empty(); --lack) {
+                const std::size_t k = chance_.below(static_cast<std::uint32_t>((all.size() + 2) / 3));
+                const auto [b, seen] = all[k];
+                all.erase(all.begin() + static_cast<std::ptrdiff_t>(k)), where = b.at;
+                if (seen && !quiet) fell(b, any(4.0f), false, false); else slain[b.key] = clock, ++gone_[kin], wild_.erase(b.key);
+            }
+        }
+        if (after < 0) { for (auto& [k, w] : wild_) if (w.is.kin == kin) w.home = true; }
+        else {
+            bool up = false;
+            for (const auto& [k, w] : wild_) up = up || (w.is.kin == kin && !w.home && w.after == after);
+            if (!up) rouse(kin, after, where);
+        }
+        return other;
+    }
+    void fell(const Beast& b, Vec3 push, bool shot_ = false, bool tell = true) {
+        if (slain.count(b.key)) return;
+        if (playing) { ++gone_[b.kin]; if (tell) downed.push_back({static_cast<std::uint32_t>(b.kin), shot_}); }
+        slain[b.key] = clock, ++shotDown, wild_.erase(b.key);
+        if (tell || length(b.at - camera.f()) < 300.0f) ++cries;
         fallenBeasts.push_back({b, b.ahead * b.pace + push * 0.5f + any(1.0f), any(4.5f), 0.0f, false});
         const Vec3 skin = lerp(Vec3{0.30f, 0.13f, 0.06f}, Vec3{0.07f, 0.20f, 0.20f}, b.hue);
         for (int k = 0; k < 12; ++k) puff({b.at + any(0.5f), push * 0.6f + any(5.0f), skin, {}, 0.22f, 1.1f, 0.65f, 0.0f, chance_.range(0.7f, 1.5f), chance_.unit(), 1.8f, 2.0f, 0});
         for (int k = 0; k < 14; ++k) puff({b.at + any(0.5f), push * 0.7f + any(8.0f), Vec3{0.30f, 0.05f, 0.03f}, {0.03f, 0.0f, 0.0f}, 0.03f, 0.0f, 0.9f, 0.0f, chance_.range(0.4f, 1.0f), chance_.unit(), 0.7f, 9.8f, 2});
     }
     // Those that have seen one of theirs shot. They leave their places in the flock and go for the one who did it; when they have lost it, or had enough, they fly back
-    // and into their places again. What they are doing meanwhile is only in this game: it is this pilot they are angry with.
-    struct Wild { Beast is, slot; Vec3 vel; bool fresh = false, home = false; float wait = 0.0f, rage = 0.0f, merge = 0.0f, quick = 6.0f, top = 66.0f, cries = 1.0f; };
+    // and into their places again. In a match it may be somebody else they are after, and when they have had enough the server says.
+    struct Wild { Beast is, slot; Vec3 vel; int after = kOurs; bool fresh = false, home = false; float wait = 0.0f, rage = 0.0f, merge = 0.0f, quick = 6.0f, top = 66.0f, cries = 1.0f; };
     std::unordered_map<std::uint64_t, Wild> wild_;
     int calmed = 0;
-    int raging() const { int n = 0; for (const auto& [k, w] : wild_) n += !w.home; return n; }
+    int raging() const { int n = 0; for (const auto& [k, w] : wild_) n += !w.home && w.after == kOurs; return n; }
     void enrage(const Beast& lost) {
         std::vector<const Beast*> kin;
         for (const Beast& b : beasts) if (b.kin == lost.kin && b.key != lost.key && b.size > 0.3f && !slain.count(b.key)) kin.push_back(&b);
@@ -1686,23 +1796,33 @@ struct World::Impl {
         }
         if (!kin.empty()) logMessage("graveyard: %d flyers are angry", static_cast<int>(kin.size()));
     }
-    void wildFly(float dt, Vec3 eye, Vec3 craft_, bool quarry) {
+    void wildFly(float dt, Vec3 eye, Vec3 mine, bool quarry) {
         if (wild_.empty()) return;
-        std::vector<int> own_ = about;
-        gather(craft_, 1500.0f);
-        const Vec3 goes = plane.basis().forward() * plane.speed;
+        std::vector<int> own_ = about, whom;
+        for (const auto& [k, w] : wild_) if (std::find(whom.begin(), whom.end(), w.after) == whom.end()) whom.push_back(w.after);
         std::vector<Beast> dashed;                     // against a hull, in their rage
+        std::unordered_map<std::uint64_t, float> nearest;   // of those after us, by flocks
+        for (const int after : whom) {
+        const Rival* o_ = after < kOurs ? &rivals[static_cast<std::size_t>(after)] : nullptr;
+        const bool there = o_ ? o_->on : quarry;
+        const Vec3 craft_ = o_ ? o_->at : mine, goes = o_ ? o_->vel : plane.basis().forward() * plane.speed;
+        const float fast_ = o_ ? length(goes) : plane.speed;
+        if (length(craft_ - eye) < 4500.0f) gather(craft_, 1500.0f); else about.clear();   // (nobody sees those through what they fly)
         for (auto it = wild_.begin(); it != wild_.end();) {
             Wild& w = it->second;
+            if (w.after != after) { ++it; continue; }
             Beast& b = w.is;
             w.wait -= dt, w.rage -= dt;
             const Vec3 to = craft_ - b.at;
-            if (!w.home && (!quarry || w.rage < 0.0f || length(to) > 2200.0f)) w.home = true;
+            if (playing) {
+                if (!w.home && !o_) { if (!there) w.home = true; else { auto [n, first] = nearest.try_emplace(b.kin, length(to)); if (!first) n->second = std::min(n->second, length(to)); } }
+            } else if (!w.home && (!quarry || w.rage < 0.0f || length(to) > 2200.0f)) w.home = true;
             Vec3 want = w.vel;
             float pull = 16.0f;
             if (w.wait > 0.0f) {}
+            else if (!w.home && !there) want = w.vel * (20.0f / std::max(length(w.vel), 1.0f)), want.y = 2.0f;   // (whoever it is, nobody has said yet where)
             else if (!w.home) {
-                const float top = clampf(plane.speed + (w.top - 62.0f) * 0.9f, w.top, 96.0f);   // (faster than one who flees straight on; not than one who dives, and they turn wide)
+                const float top = clampf(fast_ + (w.top - 62.0f) * 0.9f, w.top, 96.0f);   // (faster than one who flees straight on; not than one who dives, and they turn wide)
                 // where they will meet, at the speed it can fly
                 const float qa = dot(goes, goes) - top * top, qb = dot(to, goes), qc = dot(to, to), under = qb * qb - qa * qc;
                 float t = 2.5f;
@@ -1723,7 +1843,7 @@ struct World::Impl {
             b.up = normalize(lerp(normalize(held + Vec3{0.0f, 1e-4f, 0.0f}), dot(flat, flat) > 1.0f ? normalize(flat) : normalize(held), std::min(dt * 4.0f, 1.0f)));
             constexpr float kRound = 2.0f * kTau;
             b.phase = std::fmod(b.phase + dt * w.quick * (w.home ? 1.0f : 1.9f), kRound), b.beat += ((w.home ? 0.45f : 0.72f) - b.beat) * std::min(dt * 2.5f, 1.0f);
-            if (!w.home && wall(b.at)) { dashed.push_back(b), ++it; continue; }
+            if (!w.home && !(playing && o_) && wall(b.at)) { dashed.push_back(b), ++it; continue; }   // (one that is after somebody else dies in their game)
             Beast seen_ = b;
             if (w.home && w.fresh && (w.merge > 0.0f || length(w.slot.at - b.at) < 7.0f)) {   // into its place again, by and by
                 w.merge += dt / 1.6f;
@@ -1734,8 +1854,13 @@ struct World::Impl {
             }
             const float far_ = length(b.at - eye);
             if (w.merge >= 1.0f) beasts.push_back(w.slot), ++calmed, it = wild_.erase(it);
-            else if (w.home && far_ > 2400.0f) it = wild_.erase(it);
-            else { seen_.size *= 1.0f - smoothstep(1700.0f, 2400.0f, far_); w.fresh = false, beasts.push_back(seen_), ++it; }
+            else if (w.home && far_ > 2400.0f && !w.fresh) it = wild_.erase(it);
+            else { seen_.size *= 1.0f - smoothstep(1700.0f, 2400.0f, far_); w.fresh = false; if (far_ < 2400.0f) beasts.push_back(seen_); ++it; }
+        }
+        }
+        for (const auto& [kin, l] : nearest) if (l > 2200.0f) {        // they have lost us
+            calmed_.push_back(static_cast<std::uint32_t>(kin)), bands[kin].after = -1;
+            for (auto& [k, w] : wild_) if (w.is.kin == kin) w.home = true;
         }
         if (wild_.empty()) logMessage("graveyard: the flock is quiet again, %d back in their places", std::exchange(calmed, 0));
         about.swap(own_);
@@ -1746,36 +1871,55 @@ struct World::Impl {
         beasts.clear();
         const bool wild = !autopilot && !perished;     // flown by hand it has to keep clear of them itself
         const Vec3 eye = camera.f(), craft_ = plane.at.f();
-        const double t = clock;
+        if (playing) {                                 // (the clocks of two games drift, and one that has stood still has to catch up: by and by, nobody sees it)
+            flockWant += static_cast<double>(dt), flockTime += static_cast<double>(dt);
+            const double off = flockWant - flockTime;
+            if (std::abs(off) > 60.0) flockTime = flockWant; else flockTime += std::clamp(off, -static_cast<double>(dt), static_cast<double>(dt)) * (std::abs(off) > 1.0 ? 0.25 : 0.03);
+        }
+        const double t = birdTime();
+        int extra = 0;                                 // (of the flock in hand: so many more live than are here)
+        const auto more = [&](std::uint64_t kin) { extra = 0; if (!playing) return; const auto g = gone_.find(kin); if (g == gone_.end() || !g->second) return; const auto s = bands.find(kin); extra = s == bands.end() || !s->second.many ? g->second : s->second.alive - (s->second.many - g->second); };
+        const auto nears = [&](std::uint64_t kin, float far_, int many) {   // (told once, and again when it has been further off)
+            if (!playing) return;
+            bool& is = byUs_[kin];
+            if (!is && far_ < match::kFlockSeen) is = true, cameNear.push_back({static_cast<std::uint32_t>(kin), many}); else if (is && far_ > match::kFlockSeen + 400.0f) is = false;
+        };
         shy += ((wild ? 2.5f : 15.0f) - shy) * std::min(dt * 0.7f, 1.0f);
-        const auto add = [&](std::uint64_t kin, std::uint64_t key, Vec3 at, Vec3 ahead, float lean, float size, float show, float hue, float pace_, Rng& r) {
-            const float own_ = r.unit(), quick = r.range(6.2f, 8.4f) * (2.6f / size) * 0.85f, glide = smoothstep(0.35f, 0.75f, 0.5f + 0.5f * std::sin(static_cast<float>(std::fmod(t * 0.37 + static_cast<double>(own_) * 40.0, 6.283185307)) + 0.0f));
-            hue = clampf(hue + r.range(-0.24f, 0.24f), 0.0f, 1.0f);
+        const auto add = [&](Beast b, float show) {
             // (only now: every one has its own throws of the dice behind it, and those after a dead one stay where they are)
-            if (!slain.empty()) if (const auto it = slain.find(key); it != slain.end()) { if (std::abs(clock - it->second) < 900.0 || length(at - eye) < 0.8f * kOut) return; slain.erase(it); }
-            for (const auto& [o, least] : {std::pair{craft_, shy}, std::pair{eye, 7.0f}}) {   // they make way
-                const Vec3 d = at - o;
-                const float l = length(d), want = least + size;
-                if (l < want * 2.0f && l > 0.01f) at += d / l * (want * 0.5f * (1.0f - l / (want * 2.0f)) * (1.0f - l / (want * 2.0f)) * 4.0f);
+            if (!slain.empty()) if (const auto it = slain.find(b.key); it != slain.end()) {
+                if (length(b.at - eye) < 0.8f * kOut || (playing ? extra <= 0 || std::abs(clock - it->second) < 10.0 : std::abs(clock - it->second) < 900.0)) return;
+                slain.erase(it);
+                if (playing) --extra, --gone_[b.kin];
             }
-            const Vec3 side = normalize(cross(ahead, {0.0f, 1.0f, 0.0f})), up = normalize(cross(side, ahead)), leaned = up * std::cos(lean) + side * std::sin(lean);
-            beasts.push_back({at, ahead, leaned, size * show, static_cast<float>(std::fmod(t * static_cast<double>(quick) + static_cast<double>(own_) * 60.0, 6.283185307179586 * 2.0)), 0.10f + 0.50f * glide, hue, own_, key, pace_, kin});
-            if (!wild_.empty()) if (const auto w = wild_.find(key); w != wild_.end()) w->second.slot = beasts.back(), w->second.fresh = true, beasts.pop_back();   // (its place is empty: it is elsewhere)
+            for (const auto& [o, least] : {std::pair{craft_, shy}, std::pair{eye, 7.0f}}) {   // they make way
+                const Vec3 d = b.at - o;
+                const float l = length(d), want = least + b.size;
+                if (l < want * 2.0f && l > 0.01f) b.at += d / l * (want * 0.5f * (1.0f - l / (want * 2.0f)) * (1.0f - l / (want * 2.0f)) * 4.0f);
+            }
+            b.size *= show;
+            if (!wild_.empty()) if (const auto w = wild_.find(b.key); w != wild_.end()) { w->second.slot = b, w->second.fresh = true; return; }   // (its place is empty: it is elsewhere)
+            beasts.push_back(b);
         };
         const int i0 = static_cast<int>(std::floor((eye.x - kOut) / kHome)), i1 = static_cast<int>(std::floor((eye.x + kOut) / kHome)), j0 = static_cast<int>(std::floor((eye.z - kOut) / kHome)), j1 = static_cast<int>(std::floor((eye.z + kOut) / kHome));
         for (int j = j0; j <= j1; ++j) for (int i = i0; i <= i1; ++i) {
             const Flock& f = flockAt(i, j);
             if (!f.is) continue;
+            const std::uint64_t kin = match::flockOf(i, j);
+            nears(kin, length(f.mid - eye), f.many);
             const float show = 1.0f - smoothstep(0.68f * kOut, 0.95f * kOut, length(f.mid - eye) - f.round);
             if (show <= 0.01f) continue;
-            Rng r(f.seed);
-            for (int k = 0; k < f.many; ++k) {
-                const float size = r.range(1.7f, 3.3f), pace = 12.5f / f.round, w = f.turn + f.side * static_cast<float>(std::fmod(t * static_cast<double>(pace), 6.283185307179586)) - f.side * (11.0f * static_cast<float>((k + 1) / 2) + r.range(-3.0f, 3.0f)) / f.round;
-                const float s = f.round + (k % 2 ? 1.0f : -1.0f) * std::min(3.6f * static_cast<float>((k + 1) / 2), 15.0f), rise = r.range(-7.0f, 7.0f), beat = static_cast<float>(std::fmod(t * 0.45, 6.283185307179586 * 100.0)) + r.range(0.0f, kTau);
-                add(f.seed, hashCombine(f.seed, static_cast<std::uint64_t>(k)), f.mid + Vec3{std::sin(w) * s, rise + 2.2f * std::sin(beat), std::cos(w) * s}, normalize(Vec3{std::cos(w) * f.side, 0.07f * std::cos(beat), -std::sin(w) * f.side}), f.side * -0.24f, size, show, f.hue, 12.5f, r);
-            }
+            more(kin), flockFlies(f, kin, t, [&](const Beast& b) { add(b, show); });
         }
-        // And one great swarm that goes the way the biplane goes, slower: every few minutes it flies through them. It is somewhere, whoever looks or does not; only where nobody
+        // In a match several great swarms go round, the same for everybody, nine kilometres apart.
+        const auto swarm = [&](int number, float at_, float hue, std::uint64_t kin) {
+            const Vec3 head = on(at_);
+            nears(kin, length(head - eye), kSwarm);
+            if (length(head - eye) < 3200.0f) more(kin), swarmFlies(number, at_, hue, kin, t, [&](const Beast& b) { add(b, 1.0f - smoothstep(1700.0f, 2500.0f, length(b.at - eye))); });
+        };
+        if (playing) for (int n = 0; n < swarms(); ++n) swarm(n, static_cast<float>(swarmAt(n)), swarmHue(n), match::kSwarms + static_cast<std::uint64_t>(n));
+        else {
+        // Else one great swarm that goes the way the biplane goes, slower: every few minutes it flies through them. It is somewhere, whoever looks or does not; only where nobody
         // could see it any more it is taken on to another place, as far ahead.
         const float whole = 15.0f * static_cast<float>(way.size());
         streamAt += 30.0f * dt;
@@ -1785,17 +1929,7 @@ struct World::Impl {
             for (float m = 2600.0f; m < 6000.0f; m += 200.0f) if (const Vec3 h = on(from + m); length(h - eye) > 2550.0f && length(h - eye) < 3000.0f) { streamAt = from + m, ++streamed, streamHue = hashUnit(static_cast<std::uint64_t>(streamed) + 91u); break; }
         }
         streamAt -= whole * std::floor(streamAt / whole);
-        streamShow = 1.0f;
-        const Vec3 head = on(streamAt);
-        if (streamShow > 0.0f && length(head - eye) < 3200.0f) {
-            Rng r(hashCombine(tag("SWRM"), static_cast<std::uint64_t>(streamed)));
-            for (int k = 0; k < 130; ++k) {
-                const float back = 330.0f * std::pow(r.unit(), 1.4f), wide = 9.0f + 30.0f * std::sqrt(r.unit()), a = r.range(0.0f, kTau), size = r.range(1.7f, 3.4f), own_ = r.range(0.0f, kTau), beat = static_cast<float>(std::fmod(t * 0.40, 6.283185307179586 * 100.0)) + own_;
-                const float m = streamAt - back + 5.0f * std::sin(beat * 0.6f);
-                const Vec3 p = even(m, 60.0f), go = normalize(even(m + 24.0f, 60.0f) - p), side = normalize(cross(go, {0.0f, 1.0f, 0.0f}));
-                const Vec3 at = p + side * (wide * std::cos(a) * 1.25f + 3.0f * std::sin(beat)) + Vec3{0.0f, 9.0f + wide * std::sin(a) * 0.62f + 2.0f * std::cos(beat * 0.8f), 0.0f};
-                add(tag("SWRM"), hashCombine(tag("SWRM") + static_cast<std::uint64_t>(streamed) * 977u, static_cast<std::uint64_t>(k)), at, normalize(go + side * (0.10f * std::cos(beat)) + Vec3{0.0f, 0.05f * std::sin(beat * 0.8f), 0.0f}), 0.16f * std::cos(beat), size, streamShow * (1.0f - smoothstep(1700.0f, 2500.0f, length(at - eye))), streamHue, 30.0f, r);
-            }
+        swarm(streamed, streamAt, streamHue, match::kSwarms);
         }
         wildFly(dt, eye, craft_, wild && !pilotLost);
         if (wild) {   // flown into one: that is the end of it, and something of the biplane's
@@ -1958,6 +2092,7 @@ struct World::Impl {
         if (pilotLost) in.roll = in.pitch = in.yaw = in.power = 0.0f, in.mouseFlies = in.takes = in.fire = in.fast = false, in.flares = 0, in.lever = -1.0f;   // (nobody at the stick)
         worn = in.headset;
         clock += static_cast<double>(dt), shot += static_cast<double>(dt);
+        tide.store(static_cast<float>(clock), std::memory_order_relaxed);
         // the hours
         heavens.advance(dt);
         // a cut: into the dark and out of it
@@ -2110,7 +2245,7 @@ struct World::Impl {
         }
         if (worn) headYaw = headPitch = 0.0f;
         const Basis b = plane.basis();
-        const float t = static_cast<float>(clock), still_ = worn ? 0.0f : 1.0f, much = (0.0012f + 0.0010f * plane.power + 0.030f * shaken * shaken + 0.004f * sag) * still_ * shakes_ / lens;
+        const float t = static_cast<float>(clock), still_ = worn ? 0.0f : 1.0f, much = (0.0012f + 0.0010f * plane.power + 0.030f * shaken * shaken + 0.004f * engines.sag) * still_ * shakes_ / lens;
         const Vec3 tremble{much * std::sin(t * 61.0f), much * std::sin(t * 73.0f + 1.0f), much * 0.5f * std::sin(t * 47.0f)};
         // (leaning back to look behind, the head goes to the side)
         camera = plane.at, camera.add(b.apply(shape().eye + Vec3{0.16f * std::sin(clampf(headYaw, -1.6f, 1.6f)) * smoothstep(0.7f, 1.6f, std::abs(headYaw)), 0.05f * smoothstep(1.2f, 2.4f, std::abs(headYaw)), 0.0f} + tremble));
@@ -2680,7 +2815,7 @@ struct World::Impl {
             put(s.at, s.size, streak, s.kind, s.colour + Vec3{16.0f, 8.0f, 3.2f} * lit_, s.alpha * (s.kind == 0 ? std::min(s.age * 30.0f, 1.0f) * (1.0f - u) * (1.0f - 0.5f * u) : 1.0f - u * u), s.seed, s.kind == 0 ? s.age * 0.35f : u);
         }
         for (const Stain& s : stains) if (sight.ball(s.at, s.size)) put(s.at, s.size * (1.0f - 0.75f * std::exp(-s.age * 9.0f)), s.up, 11, s.colour, std::min(s.much, 1.0f) * (s.sea ? 0.72f : 0.95f), s.seed, std::min(s.age / 45.0f, 1.0f));
-        for (const Shot_& s : shots) { const Vec3 d = normalize(s.vel); if (sight.ball(s.at, 14.0f)) put(s.at, 0.045f, d * std::min(3.0f + s.age * 120.0f, 13.0f), 2, s.counts ? Vec3{2.1f, 0.95f, 0.28f} : Vec3{0.95f, 0.50f, 0.20f}, (s.counts ? 1.0f : 0.40f) * (1.0f - smoothstep(1.7f, 2.4f, s.age)), 0.0f, 0.0f); }
+        for (const Shot_& s : shots) { const Vec3 d = normalize(s.vel); if (sight.ball(s.at, 14.0f)) put(s.at, 0.045f, d * std::min(3.0f + s.age * 120.0f, 13.0f), 2, s.bright ? Vec3{2.1f, 0.95f, 0.28f} : Vec3{0.95f, 0.50f, 0.20f}, (s.bright ? 1.0f : 0.40f) * (1.0f - smoothstep(1.7f, 2.4f, s.age)), 0.0f, 0.0f); }
         for (const Flare& s : flares) {
             if (!sight.ball(s.at, 16.0f)) continue;
             const float u = s.age / s.life, on_ = smoothstep(0.0f, 0.10f, s.age) * (1.0f - smoothstep(0.72f, 1.0f, u)), flick = 0.84f + 0.16f * std::sin(s.age * 47.0f + s.seed * 40.0f) * std::sin(s.age * 31.0f);
@@ -2688,8 +2823,8 @@ struct World::Impl {
         }
         if (aimed > 0.02f && mode == Mode::Biplane && !still && !perished) {   // where the guns point, and where the mouse does
             const Vec3 at = plane.at.f();
-            put(at + plane.basis().forward() * 420.0f, 0.016f / lens, {}, 3, Vec3{0.62f, 0.86f, 0.98f}, 0.55f * aimed, 0.0f, 0.0f);
-            if (mouseFlies) put(at + basisFromYawPitch(aimYaw, aimPitch).forward() * 415.0f, 0.011f / lens, {}, 4, Vec3{1.0f, 0.80f, 0.42f}, 0.75f * aimed, 0.0f, 0.0f);
+            put(at + plane.basis().forward() * 420.0f, 0.016f / lens, {}, 3, noseTone, 0.55f * aimed, 0.0f, 0.0f);
+            if (mouseFlies) put(at + basisFromYawPitch(aimYaw, aimPitch).forward() * 415.0f, 0.011f / lens, {}, 4, aimTone, 0.75f * aimed, 0.0f, 0.0f);
         }
         giftsSeen(f, sight, put);
         spill(f, p, v);
@@ -2986,7 +3121,7 @@ struct World::Impl {
         least = std::min(least, static_cast<float>(plane.at.y) - std::max(groundAt(static_cast<float>(plane.at.x), static_cast<float>(plane.at.z)), 0.0f));
         c.proximity = clampf(1.0f - least / 60.0f, 0.0f, 1.0f), c.clearance = clampf(least / 200.0f, 0.0f, 1.0f);
         c.cavity = clampf(mean / 12.0f / 320.0f, 0.15f, 1.0f), c.reverb = clampf((shut - 1.0f) / 9.0f, 0.0f, 1.0f) * 0.75f;
-        c.fault = sag, c.coughs = coughs, c.shots = fired, c.flares = thrown, c.hits = struck, c.smoke = smokeNow;
+        c.fault = engines.sag, c.coughs = coughs, c.shots = fired, c.flares = thrown, c.hits = struck, c.smoke = smokeNow;
         c.engine = alive, c.shaken = std::max(shaken, damage.engine() ? damage.uneven : 0.0f), c.breaks = breaks, c.booms = booms, c.bursts = bursts, c.glass = shatters_, c.splashes = splashes, c.cries = cries, c.yells = yells, c.gifts = gifts, c.gift = giftLast, c.wanes = wanes, c.alive = shape().jets;
         c.wings = shape().flaps, c.beat = plane.spin * biplane::Shape::kBeat / kTau, c.beats = biplane::Shape::beats(plane.turnover);   // (biplane.hpp's beat)
         c.fault = std::max(c.fault, damage.engine() ? damage.engineHurt() * 0.8f : 0.0f);
@@ -3050,7 +3185,7 @@ void World::play(bool on) {
     Impl& w = *p_;
     w.playing = on, w.heavens.led = on, w.unwatch();
     for (int k = 0; k < match::kPlayers; ++k) w.rivalStarts(k);
-    w.ghosts.clear(), w.pieces.clear(), w.dropped.clear(), w.dead_ = -1, w.shots.clear(), w.struckOthers.clear(), w.hung.clear(), w.wanted.clear(), w.wild_.clear(), w.guard = 0.0f, w.fresh(!on), w.lastState.clear();
+    w.ghosts.clear(), w.pieces.clear(), w.dropped.clear(), w.dead_ = -1, w.shots.clear(), w.struckOthers.clear(), w.hung.clear(), w.wanted.clear(), w.flocksAnew(), w.guard = 0.0f, w.fresh(!on), w.lastState.clear();
 }
 void World::begin(float x, float z) {
     Impl& w = *p_;
@@ -3105,6 +3240,32 @@ float World::shield() const { return p_->health.shield; }
 void World::lift(float metres) { Impl& w = *p_; w.plane.at.y += static_cast<double>(metres), w.plane.pitch = 0.0f, w.plane.own = basisFromYawPitch(w.plane.yaw, 0.02f); }
 void World::have() { if (!p_->hung.empty()) p_->giftTaken(p_->hung.back().id, true); }
 int World::angry() const { return p_->raging(); }
+bool World::flock(std::uint32_t id, int alive, int many, int after, bool quiet) { return p_->flockTold(id, alive, many, after, quiet); }
+std::vector<std::pair<std::uint32_t, int>> World::flocksNear() { return std::exchange(p_->cameNear, {}); }
+std::vector<std::pair<std::uint32_t, bool>> World::birdsDown() { return std::exchange(p_->downed, {}); }
+std::vector<std::uint32_t> World::flocksCalm() { return std::exchange(p_->calmed_, {}); }
+void World::flockClock(double server) { Impl& w = *p_; w.flockWant = server; }
+std::string World::flocksSaid() const {
+    const Impl& w = *p_;
+    std::string s;
+    for (const auto& [kin, b] : w.bands) {
+        int raging = 0, homing = 0, seen = 0;
+        Vec3 mid{0.0f, 0.0f, 0.0f};
+        for (const auto& [k, x] : w.wild_) if (x.is.kin == kin) ++(x.home ? homing : raging);
+        for (const auto& x : w.beasts) if (x.kin == kin && !w.slain.count(x.key)) ++seen, mid += x.at;
+        mid = mid * (1.0f / static_cast<float>(std::max(seen, 1)));
+        const auto g = w.gone_.find(kin);
+        char t[220];
+        std::snprintf(t, sizeof t, "%s%08x %d of %d after %d (here %d dead, %d raging, %d going home, %d in sight round %.0f, %.0f, %.0f)", s.empty() ? "" : "; ", static_cast<unsigned>(kin), b.alive, b.many, b.after, g == w.gone_.end() ? 0 : g->second, raging, homing, seen, static_cast<double>(mid.x), static_cast<double>(mid.y), static_cast<double>(mid.z));
+        s += t;
+    }
+    return "flocks near " + std::to_string(std::count_if(w.byUs_.begin(), w.byUs_.end(), [](const auto& e) { return e.second; })) + " at " + std::to_string(w.flockTime) + ", told of " + std::to_string(w.bands.size()) + ": " + s;
+}
+void World::swarm(float beside) {
+    Impl& w = *p_;
+    const Vec3 at = w.on(static_cast<float>(w.swarmAt(0)) - 60.0f) + Vec3{0.0f, beside, 0.0f};
+    put({at.x, at.y - std::max(w.groundAt(at.x, at.z), 0.0f), at.z}, headingOf(w.on(static_cast<float>(w.swarmAt(0)) + 60.0f) - at), 0.1f, 45.0f);
+}
 void World::airs() {
     Rng r(77);
     int moved = 0, none = 0, low = 0;
@@ -3130,7 +3291,7 @@ void World::anger() {
     for (const auto& b : w.beasts) if (const float d = length(b.at - w.plane.at.f()); d < least && !w.slain.count(b.key)) least = d, best = &b;
     if (!best) return;
     const Impl::Beast b = *best;
-    w.enrage(b), w.fell(b, {0.0f, 0.0f, 0.0f});
+    if (w.playing) w.shotOne(b, {0.0f, 0.0f, 0.0f}); else w.enrage(b), w.fell(b, {0.0f, 0.0f, 0.0f});
 }
 Ended World::ended() { return std::exchange(p_->ended, {}); }
 bool World::flying() const { return !p_->perished && !p_->pilotLost; }
@@ -3151,9 +3312,12 @@ std::string World::condition() const {
 }
 void World::clock(double seconds) { p_->clock = std::fmod(seconds, 7200.0); }
 void World::marksWide(float much) { p_->marksWide = much; }
+void World::marksAre(Vec3 aim, Vec3 nose) { p_->aimTone = aim, p_->noseTone = nose; }
 void World::shakes(float much) { p_->shakes_ = much; }
 void World::fieldOfView(float degrees) { p_->view0 = clampf(degrees, 30.0f, 100.0f); }
 std::vector<std::uint8_t> World::chart(int n) const { return p_->chart(n); }
+Air& World::air() { return p_->eyes; }
+void World::company(std::vector<Vec3> at) { p_->company = std::move(at); }
 bool World::land(std::uint64_t seed) { p_->lands.raise(seed); return p_->lands.raised(seed); }
 std::vector<std::uint8_t> World::landChart(int n) const { return p_->lands.chart(n, kLandChart); }
 float World::chartSide() const { return p_->square.cell * static_cast<float>(p_->square.n); }
@@ -3167,7 +3331,8 @@ void World::put(Vec3 at, float yaw, float pitch, float speed) {
     Impl& w = *p_;
     w.fresh(false);
     at.y += std::max(w.groundAt(at.x, at.z), 0.0f);
-    w.plane.at = spotOf(at), w.plane.own = basisFromYawPitch(yaw * kDegree, pitch * kDegree), w.plane.yaw = yaw * kDegree, w.plane.pitch = pitch * kDegree, w.plane.speed = speed, w.chaseYaw = w.plane.yaw, w.fine.clear();
+    w.plane.at = spotOf(at), w.plane.own = basisFromYawPitch(yaw * kDegree, pitch * kDegree), w.plane.yaw = yaw * kDegree, w.plane.pitch = pitch * kDegree, w.plane.speed = speed, w.chaseYaw = w.plane.yaw;
+    { const std::lock_guard hold(w.fineLock); w.fine.clear(); }
     logMessage("graveyard: put at %.0f, %.0f, %.0f (ground %.1f)", static_cast<double>(at.x), static_cast<double>(at.y), static_cast<double>(at.z), static_cast<double>(w.groundAt(at.x, at.z)));
 }
 void World::ram(float further) {
@@ -3188,7 +3353,7 @@ void World::ram(float further) {
     }
     if (least > 1e8f) return;
     w.fresh(false);
-    w.plane.at = spotOf(from), w.plane.yaw = w.chaseYaw = Impl::headingOf(way_), w.plane.own = basisFromYawPitch(w.plane.yaw, 0.0f), w.plane.speed = 50.0f;
+    w.plane.at = spotOf(from), w.plane.yaw = w.chaseYaw = headingOf(way_), w.plane.own = basisFromYawPitch(w.plane.yaw, 0.0f), w.plane.speed = 50.0f;
     logMessage("graveyard: a hull 65 m before it, heading %.0f, at %.0f, %.0f, %.0f", static_cast<double>(w.plane.yaw / kDegree), static_cast<double>(from.x), static_cast<double>(from.y), static_cast<double>(from.z));
 }
 void World::hunt() {
@@ -3199,7 +3364,7 @@ void World::hunt() {
     if (!best) return;
     const Vec3 to = best->at, way_ = normalize(best->ahead * -1.0f + Vec3{0.0f, 0.12f, 0.0f}), from = to + way_ * 55.0f, d = normalize(to + best->ahead * 1.6f - from);
     w.fresh(false);
-    w.plane.at = spotOf(from), w.plane.yaw = Impl::headingOf(d), w.plane.pitch = std::asin(d.y), w.plane.own = basisFromYawPitch(w.plane.yaw, w.plane.pitch), w.plane.speed = 45.0f, w.chaseYaw = w.plane.yaw;
+    w.plane.at = spotOf(from), w.plane.yaw = headingOf(d), w.plane.pitch = std::asin(d.y), w.plane.own = basisFromYawPitch(w.plane.yaw, w.plane.pitch), w.plane.speed = 45.0f, w.chaseYaw = w.plane.yaw;
 }
 const char* World::lostTo() const { return p_->how; }
 float World::power() const { return p_->plane.throttle; }
@@ -3236,7 +3401,7 @@ void World::seat(bool in) { p_->seated_ = p_->seatNext = in; }
 void World::unlook() { p_->looking = p_->fixed_ = false; }
 void World::jumpTo(double seconds) {
     p_->filmed = seconds, p_->along = static_cast<float>(seconds) * 52.0f;
-    p_->plane.at = spotOf(p_->on(p_->along)), p_->plane.yaw = p_->headingOf(p_->on(p_->along + 60.0f) - p_->on(p_->along)), p_->chaseYaw = p_->plane.yaw;
+    p_->plane.at = spotOf(p_->on(p_->along)), p_->plane.yaw = headingOf(p_->on(p_->along + 60.0f) - p_->on(p_->along)), p_->chaseYaw = p_->plane.yaw;
 }
 void World::fineness(float loose) { p_->loose = loose; }
 void World::onePass(bool on) {

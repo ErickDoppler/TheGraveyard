@@ -13,6 +13,7 @@ struct Settings {
     bool router = true;            // the server may ask the router to open the port
     std::string server;            // the last one joined
     int craft = 0, tone = 18;
+    int skill = 1;                 // of the computer's pilots: 0 easy .. 3 insane
     int clock = 8 * 60;            // the time of day our own server begins at, minutes
     // graphics
     int detail = 1;                // 0 quick, 1 fine, 2 finest
@@ -27,6 +28,7 @@ struct Settings {
     // sound
     int loud = 80, engine = 100, wind = 100, guns = 100;
     // accessibility
+    int aimMark = 0, noseMark = 1; // the colours of where the mouse points and of where the nose does (tone.hpp)
     int marks = 100, shake = 100, letters = 100;
     bool calm = false;
 

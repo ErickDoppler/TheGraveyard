@@ -13,6 +13,8 @@
 
 namespace graveyard {
 
+struct Air;
+
 // What looks: where, which way, and the four tangents of its frustum (the headset's are not symmetric). `anchor` is the camera, `head` the eye's few metres
 // from it: the two are never added up before a corner has been measured from them.
 struct Eye {
@@ -131,6 +133,8 @@ public:
     void patrol(float seconds, bool byHand);                       // (development) no pictures: flown that long, and what came of it into the log
 
     // ---- the match ----
+    Air& air();                                                    // the place, as the computer's pilots ask about it, from their own thread
+    void company(std::vector<mc::Vec3> at);                        // where those are, once a frame: the wrecks beside them get their plates too
     void play(bool on);                                            // no autopilot, no new aeroplane by itself; hits count
     void begin(float x, float z);                                  // a whole one, in the open air near there
     Flyer me() const;
@@ -154,6 +158,13 @@ public:
     std::vector<std::pair<match::Gift, mc::Vec3>> gifts() const;
     float shield() const;                                          // seconds left of it
     int angry() const;                                             // so many flyers are after us
+    bool flock(std::uint32_t id, int alive, int many, int after, bool quiet);   // what the server says of one: after a player, match::kPlayers for us, -1 for nobody. True: they are after another now
+    std::vector<std::pair<std::uint32_t, int>> flocksNear();       // since they were last asked: those that have come within two kilometres, of so many
+    std::vector<std::pair<std::uint32_t, bool>> birdsDown();       // of which flock we have killed one; whether with a bullet
+    std::vector<std::uint32_t> flocksCalm();                       // which have lost us
+    void flockClock(double server);                                // the server's time: they fly by it
+    std::string flocksSaid() const;
+    void swarm(float beside);                                      // (development) so much above the first of the great swarms
     void lift(float metres);                                       // (development) level, and so much higher
     void have();                                                   // (development) the last gift is ours
     void airs();                                                   // (development) many places for gifts tried, into the log
@@ -163,6 +174,7 @@ public:
     std::string condition() const;                                 // in words, empty when all is well
     void clock(double seconds);                                    // the match's own, that the birds are the same for all
     void marksWide(float much);
+    void marksAre(mc::Vec3 aim, mc::Vec3 nose);                    // their colours: where the mouse points, where the nose does
     void shakes(float much);
     void fieldOfView(float degrees);
     std::vector<std::uint8_t> chart(int n) const;                  // the plan of the graveyard, RGBA, north up

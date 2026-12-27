@@ -8,8 +8,8 @@ It grew out of the screen saver of the same name, which stays in its own folder 
 | Subject | Decision |
 |---|---|
 | Players | Up to 32, all against all |
-| Guns | 28 bullets a second as before; one in four hurts (the bright tracer) |
-| Alone on a server | Free flight, birds to shoot. Computer pilots are a later stage |
+| Guns | Two, 833 rounds a minute each: 28 bullets a second, and each one hurts. One in four is a bright tracer |
+| Alone on a server | Free flight, birds to shoot. Computer pilots with F5 and F6 |
 | Internet | The host's game asks the router to open the port (UPnP) and closes it afterwards; if that fails it says what to do by hand |
 | After a death | No board at once. The first mouse button or Space brings the leaderboard, the next one goes back into the fight. After five seconds without a key the camera goes to another who lives |
 | Far land | Desert and mountains made from a seed the server shares. One may fly far, but always starts at the graveyard |
@@ -18,7 +18,7 @@ It grew out of the screen saver of the same name, which stays in its own folder 
 | Wingspan | The same for every vehicle, the biplane's 10 m; only the dragonfly has 12 m |
 | Menu | Art Deco and dieselpunk with science fiction in it; behind it a military map with the plan of the graveyard |
 
-## Damage: one bullet that hurts is one hit
+## Damage: one bullet is one hit
 
 | Part | Hits | What happens on the way |
 |---|---|---|
@@ -59,7 +59,12 @@ The server chooses the pair, the kind and the middle; every game moves it to the
 
 ## The flyers
 
-Who shoots one has its flock after them (of the great swarm the 16 nearest). They fly a little faster than an aeroplane at full throttle, turn wide, and give up after 45 to 75 seconds, beyond 2.2 km, or when the pilot is lost; then they go back to their places. One that hits counts as two bullets in the frame, as one in the engine, a blade or the pilot. They are angry only in the game of the one who shot: the others do not see the chase.
+Who shoots one has its flock after them (of the great swarm the 16 nearest). They fly a little faster than an aeroplane at full throttle, turn wide, and give up after 45 to 75 seconds, beyond 2.2 km, or when the pilot is lost; then they go back to their places. One that hits counts as two bullets in the frame, as one in the engine, a blade or the pilot.
+
+In a match the flocks are shared, as flocks and not bird by bird. Every game has the same ones by the same dice and the server's clock, and several great swarms go round, nine
+kilometres apart. The server has for each only how many are left and whom they are after. It has only those that somebody has had within two kilometres; one that is after somebody is told
+to everybody until it is quiet again or dead. Who shoots one sees that one fall; in the other games any one from the middle of the flock falls. Whoever shot last has them after them. Whether they
+have lost somebody, or one of them has run into the aeroplane, that player's own game says. The dead are replaced after a quarter of an hour, where nobody sees it.
 
 ## The hour
 
@@ -90,7 +95,18 @@ All have a span of 10 m; the dragonfly 12 m. The octopus rides a giant "bird" wi
 ## Where it stands (2026-12-26)
 
 Stage 1 is built: menu, settings, server and client, the biplane, hits, leaderboard, marks, map. Not tried yet: a headset, a real router, two separate computers.
-Stage 3 is built (`src/saver/crafts.cpp`): the other five fly, are hit and fall apart. Stages 2 (pickups, angry birds) and 4 (desert and mountains) are built too. Stage 5 (bots) is not begun.
+Stage 3 is built (`src/saver/crafts.cpp`): the other five fly, are hit and fall apart. Stages 2 (pickups, angry birds) and 4 (desert and mountains) are built too. Stage 5 (computer pilots) is built.
+
+### The computer's pilots
+
+`src/game/pilot.cpp` is one pilot, `src/game/bots.cpp` all of them: each is a real client of the server on 127.0.0.1, on one thread of their own at 60 a second.
+They know the place through `src/saver/air.hpp` and fly by the player's own law (`src/saver/flight.hpp`), so nothing in the aeroplane is better than a player's.
+What they see is a memory of how things stood one reaction ago: 0.80 s easy, 0.40 normal, 0.34 hard, 0.28 insane. All else in `Trained` is how well they lead a
+target, how steady the hand is, how many G a turn may have (`force`: 3, 4, 6, 10; 0 would be all the aeroplane can, as a player), and whether they hide behind wrecks (insane only).
+`flies()` keeps to that limit itself (`weighs()`, level flight is 1 G). Who has one looks further ahead, goes slower among the wrecks, turns round earlier before the world's end, and rolls
+the wings until the pull goes straight to where it wants to be. At the very end of the sky and of the coast the air turns everybody, limit or not. How each shoots is drawn by lot: past the aim,
+at the middle, wildly, only from near, or first to frighten. They do not shoot at the wild flyers and fly through them unhurt.
+`matchtest pilots` flies them against each other without the network, `matchtest bots` over it.
 
 ### The far land
 
