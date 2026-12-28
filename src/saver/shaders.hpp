@@ -20,7 +20,7 @@ uniform sampler2D uGround;  // height, stain, sand on it, metres from a hull at 
 uniform sampler2DArrayShadow uShadow;
 uniform vec4 uLook[3];      // the middle of what each of the sun's looks is for, and how far from it that is so
 uniform vec3 uTexel;        // metres one of the shadow's takes, near to far
-float noise2(vec2 p) { return wNoise(vec3(p, 0.5)); }
+float flatNoise(vec2 p) { return wNoise(vec3(p, 0.5)); }
 // The same cut across its lattice aslant, so that no squares show in it.
 const mat3 kAslant = mat3(0.00, 0.80, 0.60, -0.80, 0.36, -0.48, -0.60, -0.48, 0.64);
 float slant(vec2 p, float w) { return wNoise(kAslant * vec3(p, w)); }
@@ -291,14 +291,14 @@ void main() {
     }
     // wind's ripples, over two scales
     vec2 w = vec2(0.42, -0.907), q = vAt.xz;
-    float bend = 7.0 * noise2(q / 55.0) + 2.2 * noise2(q / 14.0);
+    float bend = 7.0 * flatNoise(q / 55.0) + 2.2 * flatNoise(q / 14.0);
     float a = dot(q, w), r1 = cos(a / 3.4 + bend), r2 = cos(a / 0.8 + bend * 3.0);
     n = normalize(n - vec3(w.x, 0.0, w.y) * (r1 * 0.13 * wFade(px, 7.0) + r2 * 0.10 * wFade(px, 1.8)) * (1.0 - rock));
-    float broad = wFbm(vec3(q / 420.0, 2.0)), fine = noise2(q / 2.3), mid = wFbm(vec3(q / 38.0, 5.0));
+    float broad = wFbm(vec3(q / 420.0, 2.0)), fine = flatNoise(q / 2.3), mid = wFbm(vec3(q / 38.0, 5.0));
     vec3 sand = mix(vec3(0.30, 0.215, 0.13), vec3(0.45, 0.345, 0.225), smoothstep(0.3, 0.7, broad)) * (0.86 + 0.24 * fine * wFade(px, 3.0));
     // stony ground shows where the wind has swept it
     float swept = out_ >= 1.0 ? 0.0 : smoothstep(0.50, 0.62, wFbm(vec3(q / 160.0, 11.0))) * (1.0 - smoothstep(0.5, 4.0, f.z)) * step(4.0, f.x);
-    sand = mix(sand, vec3(0.20, 0.155, 0.115) * (0.7 + 0.6 * noise2(q / 1.1)), swept * 0.45);
+    sand = mix(sand, vec3(0.20, 0.155, 0.115) * (0.7 + 0.6 * flatNoise(q / 1.1)), swept * 0.45);
     if (out_ > 0.0) {   // the far desert: paler here and redder there; its rock in beds
         float red = smoothstep(0.35, 0.68, wFbm(vec3(q / 5200.0, 21.0))), dark = smoothstep(0.45, 0.72, wFbm(vec3(q / 1500.0, 27.0)));
         vec3 dune = sand * mix(vec3(1.10, 1.08, 1.05), vec3(1.10, 0.84, 0.66), red) * (1.0 - 0.22 * dark);
@@ -324,10 +324,10 @@ void main() {
     }
     // the skirt: rust washed out in tongues, dirt, flakes
     if (f.y > 0.002) {
-    float st = f.y * (0.45 + 0.7 * mid + 0.35 * noise2(q / 9.0) + 0.25 * fine);
+    float st = f.y * (0.45 + 0.7 * mid + 0.35 * flatNoise(q / 9.0) + 0.25 * fine);
     vec3 rust = mix(vec3(0.085, 0.045, 0.026), vec3(0.185, 0.088, 0.042), smoothstep(0.35, 0.65, mid + 0.3 * (fine - 0.5)));
     sand = mix(sand, rust, smoothstep(0.02, 0.85, st) * 0.88);
-    sand = mix(sand, vec3(0.05, 0.028, 0.018), smoothstep(0.50, 0.95, noise2(q / 0.6) * 0.5 + noise2(q / 2.1) * 0.3 + noise2(q / 11.0) * 0.2 + 0.30 * f.y) * smoothstep(0.12, 0.6, f.y) * 0.7 * wFade(px, 5.0));
+    sand = mix(sand, vec3(0.05, 0.028, 0.018), smoothstep(0.50, 0.95, flatNoise(q / 0.6) * 0.5 + flatNoise(q / 2.1) * 0.3 + flatNoise(q / 11.0) * 0.2 + 0.30 * f.y) * smoothstep(0.12, 0.6, f.y) * 0.7 * wFade(px, 5.0));
     }
     // the shore: dark, wet, with a glowing line of what the sea leaves
     float sea = vAt.y < 45.0 ? seaAt(q, uTime) : 0.0, wet = 1.0 - smoothstep(0.5, 9.0, vAt.y + 3.0 * (mid - 0.5));

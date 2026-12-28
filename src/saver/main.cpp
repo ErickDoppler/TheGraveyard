@@ -807,7 +807,7 @@ int main(int argc, char** argv) {
     }
     if (!good || !world.start()) {
         logFlush();
-        if (!hidden) SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, kName, "This computer's graphics driver refused to draw the world. A newer driver may do it.", win);
+        if (!hidden) SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, kName, "This computer's graphics driver refused to draw the world. A newer driver may do it.\n\nThe driver's own words are in LOGS\\TheGraveyard.log, beside the game.", win);
         return 1;
     }
     graveyard::Input none;
@@ -823,7 +823,7 @@ int main(int argc, char** argv) {
 
     if (asGame) {
         if (!game.start(world)) {
-            if (!hidden) SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, kName, "This computer's graphics driver refused to draw the menu. A newer driver may do it.", win);
+            if (!hidden) SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, kName, "This computer's graphics driver refused to draw the menu. A newer driver may do it.\n\nThe driver's own words are in LOGS\\TheGraveyard.log, beside the game.", win);
             return 1;
         }
         world.choose(1);
