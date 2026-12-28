@@ -19,6 +19,8 @@
 
 #include <algorithm>
 #include <atomic>
+#include <map>
+#include <mutex>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -37,6 +39,7 @@
 
 #include "core/jobs.hpp"
 #include "core/log.hpp"
+#include "core/trail.hpp"
 #include "dsp/aerosynth.h"
 #include "dsp/biojet.h"
 #include "dsp/ornithopter.h"
@@ -674,6 +677,18 @@ __declspec(dllexport) int AmdPowerXpressRequestHighPerformance = 1;
 }
 #endif
 
+// AMD testing: what the driver itself has to say - errors, and that it is doing something the slow way. It may call from a thread of its own.
+void APIENTRY driverSaid(GLenum source, GLenum type, GLuint id, GLenum severity, GLsizei, const GLchar* message, const void*) {
+    static std::mutex hold;
+    static std::map<std::pair<GLenum, GLuint>, int> times;
+    static int told = 0;
+    if (severity == 0x826B /* GL_DEBUG_SEVERITY_NOTIFICATION */) return;
+    const std::lock_guard lock(hold);
+    if (++times[{type, id}] > 3 || told >= 200) return;
+    ++told;
+    logMessage("driver (source %x, type %x, id %u, severity %x), while at %s: %s", source, type, id, severity, trail::at.load(), message);
+}
+
 int main(int argc, char** argv) {
     using graveyard::Mode;
     int width = 0, height = 0, frames = 0, held = -1, stirred = 0;
@@ -747,12 +762,14 @@ int main(int argc, char** argv) {
             else if (k == "port") game.set.port = std::clamp(std::atoi(v.c_str()), 1024, 65535); else if (k == "craft") game.set.craft = std::clamp(std::atoi(v.c_str()), 0, 5); else if (k == "tone") game.set.tone = std::clamp(std::atoi(v.c_str()), 0, 31);
         }
     }
-    // No log unless one is asked for.
+    // The game keeps the last run's log, LOGS/TheGraveyard.log: what a driver refused and where time was lost are in it. Elsewhere none unless asked for.
+    if (log || asSaver || !asGame) {
 #ifdef _WIN32
-    logSetFile(log ? log : "NUL");
+        logSetFile(log ? log : "NUL");
 #else
-    logSetFile(log ? log : "/dev/null");
+        logSetFile(log ? log : "/dev/null");
 #endif
+    }
     if (patrol != 0.0f) {
         graveyard::World w;
         w.prepare(), w.patrol(std::abs(patrol), patrol < 0.0f), logFlush();
@@ -762,6 +779,7 @@ int main(int argc, char** argv) {
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 3);
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 3);
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_CORE);
+    SDL_GL_SetAttribute(SDL_GL_CONTEXT_FLAGS, SDL_GL_CONTEXT_DEBUG_FLAG);   // (AMD testing: so that the driver says what it does)
     const bool sized = width > 0;
     const bool full = !sized && (!asGame || game.set.full);
     if (!full && !sized) width = 1600, height = 900;
@@ -773,7 +791,18 @@ int main(int argc, char** argv) {
         return 1;
     }
     SDL_GL_SetSwapInterval(1);
-    if (full && !asGame) SDL_HideCursor();   // (a game has a menu, and a pointer in it: from there on the loop below shows and hides it)
+    if (asGame) {
+        using Said = void(APIENTRY*)(GLenum, GLenum, GLuint, GLenum, GLsizei, const GLchar*, const void*);
+        using Tell = void(APIENTRY*)(Said, const void*);
+        const auto tell = reinterpret_cast<Tell>(SDL_GL_GetProcAddress("glDebugMessageCallback"));
+        if (tell) glEnable(0x92E0 /* GL_DEBUG_OUTPUT */), tell(driverSaid, nullptr);
+        int w = 0, h = 0;
+        SDL_GetWindowSizeInPixels(win, &w, &h);
+        logMessage("AMD testing build: %d logical processors, %d MB of memory, %s, window %dx%d; the maker of the card %s; the driver %s", SDL_GetNumLogicalCPUCores(), SDL_GetSystemRAM(), SDL_GetPlatform(), w, h,
+                   reinterpret_cast<const char*>(glGetString(GL_VENDOR)), tell ? "tells what it does" : "has no way to tell what it does");
+    }
+    if (full && !asGame) SDL_HideCursor();
+   // (a game has a menu, and a pointer in it: from there on the loop below shows and hides it)
     glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
     glClear(GL_COLOR_BUFFER_BIT);
     SDL_GL_SwapWindow(win);
@@ -914,7 +943,22 @@ int main(int argc, char** argv) {
     Uint64 was = SDL_GetTicksNS();
     const Uint64 began = was;
     float mouseX = 0.0f, mouseY = 0.0f;
+    int hitches = 0;
+    // A freeze that never ends would leave no hitch to write: a thread of its own watches, and says where the frame is stuck.
+    std::atomic<bool> over{false};
+    std::thread watch;
+    if (asGame) watch = std::thread([&over] {
+        int told = 0;
+        while (!over) {
+            SDL_Delay(100);
+            const Uint64 from = trail::beat.load();
+            const double s = from ? static_cast<double>(SDL_GetTicksNS() - from) * 1e-9 : 0.0;
+            if (s < 1.0) { told = 0; continue; }
+            if (told < 30 && s >= 1.0 + 2.0 * told) ++told, logMessage("graveyard: stuck for %.0f s so far, at: %s", s, trail::at.load());
+        }
+    });
     while (running) {
+        trail::mark("the events"), trail::beat.store(SDL_GetTicksNS());
         // The headset's frame comes first: it waits for the headset, and says where the head will be.
         if (vr::running() && vr::ended()) vr::shutdown();
         const bool wanted_ = asGame && !hidden && !noHeadset && game.wants();   // (it was taken off in a game for headsets)
@@ -922,6 +966,7 @@ int main(int argc, char** argv) {
             lastLook = SDL_GetTicksNS();
             if (vr::init(kName)) board = false, turned = 0.0f;
         }
+        if (vr::running()) trail::mark("waiting for the headset");
         const bool worn = vr::running() && vr::beginFrame(), stereo = worn && vr::shouldRender();
         SDL_Event e;
         stir *= 0.9f;
@@ -1047,6 +1092,9 @@ int main(int argc, char** argv) {
         was = now;
         if (frame > 2 && real > (stereo ? 1.5f / vr::displayRate() : 0.0185f)) ++slow;
         if (frame > 2) times.push_back(real);
+        if (frame > 30 && real > 0.1f && hitches < 300)
+            ++hitches, logMessage("graveyard: a hitch of %.0f ms; in ms: %s", static_cast<double>(real) * 1000.0, trail::taken().c_str());
+        trail::forget();
 
         // The hands, the headset's controllers among them.
         graveyard::Input in;
@@ -1158,10 +1206,13 @@ int main(int argc, char** argv) {
         in.again = again, again = false;
         const Mode modeWas = world.mode();
         const bool satWas = room.seated;
+        trail::mark("the game");
         if (asGame) game.frame(dt, in, stereo);
         if (!asGame || !game.hides() || stereo || leavingMenu > 0) world.advance(dt * (frame > 0 ? 1.0f : 0.0f) * rate, in);
+        trail::mark("the game, after flying");
         leavingMenu = asGame && game.hides() ? 3 : std::max(leavingMenu - 1, 0);
         if (asGame) game.after();
+        trail::mark("drawing");
         room.seated = stereo && world.seated(), room.seat = world.seat();
         if (room.seated != satWas) turned = 0.0f;
         room.swivel = turned;
@@ -1261,6 +1312,7 @@ int main(int argc, char** argv) {
             const unsigned screen = 0;
             if (asGame && game.hides()) glBindFramebuffer(GL_FRAMEBUFFER, 0), glViewport(0, 0, w, h), glClear(GL_COLOR_BUFFER_BIT);
             else world.draw(&eye, 1, w, h, &screen, fade, 0.0f);
+            trail::mark("the menu and words");
             if (asGame) glBindFramebuffer(GL_FRAMEBUFFER, 0), game.draw(w, h, false);
             if (page > 0.0f) {
                 const int px = std::max(std::min(h / 45, w / 80), 11);
@@ -1370,12 +1422,16 @@ int main(int argc, char** argv) {
             saving = savePicture(w, h);
             wantedPicture = false;
         }
-        if (worn) vr::endFrame();
+        if (worn) trail::mark("handing to the headset"), vr::endFrame();
         if (std::getenv("MC_NOVSYNC")) glFinish();
+        trail::mark("showing the picture");
         if (!worn) blanked = false, SDL_GL_SwapWindow(win);
+        trail::mark("the frame's end");
         if (last) running = false;
     }
-    if (frames > 0) {
+    over = true, trail::beat.store(0);
+    if (watch.joinable()) watch.join();
+    if (frames > 0 || asGame) {
         logMessage("graveyard: %d frames, %.1f a second, %d late", frame, static_cast<double>(frame) * 1e9 / static_cast<double>(std::max<Uint64>(SDL_GetTicksNS() - began, 1)), slow);
         world.log();
         if (!times.empty()) {

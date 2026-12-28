@@ -19,6 +19,7 @@
 #include "doll.hpp"
 #include "core/jobs.hpp"
 #include "core/log.hpp"
+#include "core/trail.hpp"
 #include "core/rng.hpp"
 #include "game/health.hpp"
 #include "game/match.hpp"
@@ -265,6 +266,7 @@ struct Times {
     std::vector<double> cpuAt;
     std::vector<GLuint> spare;
     void mark(const char* name) {
+        trail::mark(name);
         if (!on) return;
         if (!counter) counter = reinterpret_cast<QueryProc>(SDL_GL_GetProcAddress("glQueryCounter")), result = reinterpret_cast<Result64Proc>(SDL_GL_GetProcAddress("glGetQueryObjectui64v")), gen = reinterpret_cast<GenProc>(SDL_GL_GetProcAddress("glGenQueries"));
         int k = 0;
@@ -532,7 +534,7 @@ struct World::Impl {
     std::uint64_t fineTurn = 0;
     static std::uint32_t cellKey(int x, int y, int z) { return static_cast<std::uint32_t>(x + 512) | static_cast<std::uint32_t>(y + 512) << 10 | static_cast<std::uint32_t>(z + 512) << 20; }
     // One at a time: copied on the card, a few frames later read, and laid out on a thread of its own. The picture never waits for it.
-    struct Fetching { int who = -1, frames = 0; GLuint copy = 0; std::size_t points = 0, order = 0; std::future<Fine> made; } fetching;
+    struct Fetching { int who = -1, frames = 0; GLuint copy = 0; std::size_t points = 0, order = 0; std::future<Fine> made; GLsync done = nullptr; } fetching;
     using CopyBufferProc = void(APIENTRY*)(GLenum, GLenum, GLintptr, GLintptr, GLsizeiptr);
     void fetch(Vec3 near_) {
         if (models.empty()) return;
@@ -546,13 +548,21 @@ struct World::Impl {
                 { auto f = std::make_shared<Fine>(fetching.made.get()); const std::lock_guard hold(fineLock); fine.push_back(std::move(f)); } fetching.who = -1;
             } else {
                 if (++fetching.frames < 4) return;
+                if (fetching.done) {   // (to map what the card has not finished copying is to wait for it, with some drivers for long: ask first)
+                    if (glClientWaitSync(fetching.done, 1 /* GL_SYNC_FLUSH_COMMANDS_BIT */, 0) == 0x911B /* GL_TIMEOUT_EXPIRED */) return;
+                    static const auto forget = reinterpret_cast<void(APIENTRY*)(GLsync)>(SDL_GL_GetProcAddress("glDeleteSync"));
+                    if (forget) forget(fetching.done);
+                    fetching.done = nullptr;
+                }
                 std::vector<Packed> points(fetching.points);
                 std::vector<std::uint32_t> all(fetching.order);
+                const Uint64 asked = SDL_GetTicksNS();
                 glBindBuffer(kFrom, fetching.copy);
                 const std::size_t cut_ = points.size() * sizeof(Packed);
                 if (const char* p = static_cast<const char*>(glMapBufferRange(kFrom, 0, static_cast<GLsizeiptr>(cut_ + all.size() * 4), 0x0001 /* GL_MAP_READ_BIT */))) std::memcpy(points.data(), p, cut_), std::memcpy(all.data(), p + cut_, all.size() * 4), glUnmapBuffer(kFrom);
-                else all.clear();
+                else all.clear(), logMessage("graveyard: a wreck's shape could not be read back from the card");
                 glBindBuffer(kFrom, 0);
+                if (const double took = static_cast<double>(SDL_GetTicksNS() - asked) * 1e-6; took > 5.0) logMessage("graveyard: reading a wreck back from the card took %.0f ms", took);
                 std::vector<std::pair<std::size_t, std::size_t>> runs_;   // of its triangles, those that are still there
                 const yard::Laid& l = lying[static_cast<std::size_t>(fetching.who)];
                 const Cut& c = cuts[static_cast<std::size_t>(fetching.who)];
@@ -598,6 +608,7 @@ struct World::Impl {
         glBindBuffer(kFrom, m.buffer), copy_(kFrom, kTo, 0, 0, a);
         glBindBuffer(kFrom, m.order), copy_(kFrom, kTo, static_cast<GLintptr>(m.from[kFineLod]), a, b);
         glBindBuffer(kFrom, 0), glBindBuffer(kTo, 0);
+        fetching.done = glFenceSync(0x9117 /* GL_SYNC_GPU_COMMANDS_COMPLETE */, 0);
     }
     GLuint staging = 0;
     static constexpr int kFineLod = 1;                 // (0.6 m from the truth, of a ship as it was drawn; a third of the triangles)
@@ -1285,7 +1296,9 @@ struct World::Impl {
     }
     void broke(Vec3 v) {
         if (!damage.lost.empty()) shaken = 1.0f;
+        const std::size_t off = damage.lost.size();
         shed(damage, plane.basis(), plane.at.f(), v);
+        if (off) logMessage("graveyard: something has come off us (%u parts); %u pieces about, %u puffs", static_cast<unsigned>(off), static_cast<unsigned>(pieces.size()), static_cast<unsigned>(puffs.size()));
         wounds.clear();
         for (int r = 0; r < biplane::kRegions; ++r) if (damage.on(r) && damage.hurt[r] > 0.0f) wounds.push_back(r);
     }
@@ -2163,6 +2176,7 @@ struct World::Impl {
     void setShot(int k) { shotNow = k % kShotCount; if (!fixed_) az = kShots[shotNow].az, el = kShots[shotNow].el, away = kShots[shotNow].away, pilot = kShots[shotNow].pilot; }
 
     void advance(float dt, const Input& given) {
+        trail::mark("flying");
         Input in = given;
         if (pilotLost) in.roll = in.pitch = in.yaw = in.power = 0.0f, in.mouseFlies = in.takes = in.fire = in.fast = false, in.flares = 0, in.lever = -1.0f;   // (nobody at the stick)
         worn = in.headset;
@@ -2181,7 +2195,7 @@ struct World::Impl {
         flyPlane(dt, in, mode == Mode::Biplane);
         turnHead(dt);
         clocks(dt), rivalsFly(dt), giftsHang(dt), chooses(dt);
-        arms(dt, in), suffer(dt), dollsGo(dt);
+        trail::mark("guns and bullets"), arms(dt, in), trail::mark("what has come off, and what runs out"), suffer(dt), trail::mark("the pilots"), dollsGo(dt), trail::mark("the camera");
         const Vec3 was = camera.f();
         if (mode == Mode::Film) film(dt);
         else if (mode == Mode::Place) {
@@ -2202,7 +2216,7 @@ struct World::Impl {
         } else if (viewed >= 0) orbits(dt, in);
         else if (seated_ && !perished && !pilotLost) sit(dt, in);
         else chase(dt, in);
-        beastsFly(dt);
+        trail::mark("the flyers"), beastsFly(dt), trail::mark("flying, the rest");
         if (watched >= 0 && mode == Mode::Free && !beasts.empty()) {   // (development)
             const Beast& b = beasts[static_cast<std::size_t>(watched) % beasts.size()];
             yaw = headingOf(b.ahead) + watchedFrom.x, pitch = -watchedFrom.y, camera = spotOf(b.at - basisFromYawPitch(yaw, pitch).forward() * (watchedFrom.z * b.size));
@@ -2927,6 +2941,7 @@ struct World::Impl {
     }
 
     void draw(const Eye* eyes, int n, int w, int h, const unsigned* to, float fade, float narrow) {
+        trail::mark("drawing, getting ready");
         Frame f;
         f.h = h;
         // ---- the hour ----

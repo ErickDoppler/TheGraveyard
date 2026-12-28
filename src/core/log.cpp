@@ -1,5 +1,6 @@
 #include "core/log.hpp"
 
+#include <chrono>
 #include <cstdarg>
 #include <cstdio>
 #include <ctime>
@@ -55,10 +56,12 @@ void logMessage(const char* fmt, ...) {
     OutputDebugStringA(buf);
     OutputDebugStringA("\n");
 #endif
+    static const auto first = std::chrono::steady_clock::now();   // (AMD testing: every line says when, in seconds since the first)
+    const double when = std::chrono::duration<double>(std::chrono::steady_clock::now() - first).count();
     std::fprintf(stderr, "graveyard: %s\n", buf);
     if (!g_chosen) openSessionLog();
     if (g_file) {
-        std::fprintf(g_file, "%s\n", buf);
+        std::fprintf(g_file, "%9.2f  %s\n", when, buf);
         std::fflush(g_file);
     }
 }
