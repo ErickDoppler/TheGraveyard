@@ -110,6 +110,20 @@ The SID is hashed (with this game's own name in it) into the seed of an Ed25519 
 cannot be used by somebody else. The SID is never sent, and the ID says nothing about it. Only the server's owner sees the ID, in its short form.
 Limits: whoever rewrites the program can make up a seed; copied Windows images share a SID.
 
+### Games for headsets, and games without (28 December 2026)
+
+`Rules::headsets` says which it is, for as long as the server runs; `Client::join()` says whether one is worn, and the server refuses whoever does not fit (`Server::hello()`), after the
+version and before the password. The game's own server takes it from what is worn at that moment, the dedicated one from its settings (`vr=1`). The computer's pilots fit everywhere.
+A game's word is all the server has: somebody who rewrites the program can say that a headset is on.
+
+Worn means that the headset is being shown pictures, not that one is connected: laid aside, it leaves the window and the mouse to play with. If that is not as the match has it for 1.5 s
+(`Game::amiss()`), the hands are off and the aeroplane flies itself; after 30 s there is the lobby, and "into the air" waits until it fits. Nobody is sent away, so the server of whoever
+runs one goes on. In a match without headsets none is looked for, and V is refused.
+
+Such a match flies by `kLifelike` instead of `kLively` (`src/saver/flight.hpp`): roll 69 instead of 165 degrees a second, pitch 46 instead of 76, rudder 20 instead of 36, felt a
+little later, and `kLifelikeForce`, 6 G, for players too. What wounds do to the turning is scaled the same, so a hurt aeroplane can still be held. The computer's pilots get the same
+aeroplane and 2, 3, 4 and 5 G (`kGentle` in `src/game/pilot.cpp`); they look 0.8 s further ahead, go slower among the wrecks and pull out earlier. `matchtest headsets` tries all of it.
+
 ### The dedicated server
 
 The same server and pilots in a window of plain Windows (`src/server`). It lays out the wrecks (the pilots and the power-ups need to know where walls are) but keeps none of what is only for drawing.
@@ -143,7 +157,7 @@ target, how steady the hand is, how many G a turn may have (`force`: 3, 4, 6, 10
 `flies()` keeps to that limit itself (`weighs()`, level flight is 1 G). Who has one looks further ahead, goes slower among the wrecks, turns round earlier before the world's end, and rolls
 the wings until the pull goes straight to where it wants to be. At the very end of the sky and of the coast the air turns everybody, limit or not. How each shoots is drawn by lot: past the aim,
 at the middle, wildly, only from near, or first to frighten. They do not shoot at the wild flyers and fly through them unhurt.
-`matchtest pilots` flies them against each other without the network, `matchtest bots` over it.
+(In a game for headsets the limits are 2, 3, 4 and 5.) `matchtest pilots` flies them against each other without the network, `matchtest bots` over it.
 
 ### What they say
 

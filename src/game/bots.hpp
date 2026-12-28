@@ -19,7 +19,7 @@ class Bots {
 public:
     Bots();
     ~Bots();
-    void open(graveyard::Air& air, match::Server& server, std::uint16_t port, const std::string& password, int skill);   // nobody yet
+    void open(graveyard::Air& air, match::Server& server, std::uint16_t port, const std::string& password, int skill, bool lifelike = false);   // nobody yet; lifelike: a game for headsets
     void close();                                       // they leave, before the server stops
     std::string add();                                  // one more, any aeroplane, any colour: its name
     std::string remove();                               // the last one that came; empty: there was none
@@ -36,6 +36,7 @@ private:
     match::Server* server_ = nullptr;
     net::Address to_;
     std::string password_;
+    bool lifelike_ = false;
     std::vector<std::unique_ptr<Bot>> all_;
     mutable std::mutex lock_, whereLock_;
     std::vector<mc::Vec3> where_;

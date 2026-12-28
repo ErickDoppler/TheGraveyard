@@ -903,7 +903,7 @@ struct World::Impl {
             if (yaw_ == 0.0f) yaw_ = s.z;
         }
         roll *= limbs, pitch *= limbs, yaw_ *= limbs * limbs;
-        const Vec3 go = flies(p, damage, {roll, pitch, yaw_}, limbs, in.fast, alive, grounded, fall, static_cast<float>(clock), dt);
+        const Vec3 go = flies(p, damage, {roll, pitch, yaw_}, limbs, in.fast, alive, grounded, fall, static_cast<float>(clock), dt, lifelike ? kLifelikeForce : 0.0f, lifelike ? kLifelike : kLively);
         touch(dt, dt > 0.0f ? go / dt : Vec3{});
         if (perished) return;
         const float yawWas = p.yaw;
@@ -973,6 +973,7 @@ struct World::Impl {
         float lies = -1.0f;                            // how high its middle is then
     };
     std::vector<Piece> pieces;                         // what has come off it, and is somewhere
+    bool lifelike = false;
     bool perished = false, grounded = false, handBefore = false;
     float perishedFor = 0.0f, alive = 1.0f, fall = 0.0f, shaken = 0.0f, bled = 0.0f, sooty = 0.0f;
     float struckLately[biplane::kRegions] = {};
@@ -3262,6 +3263,7 @@ void World::nextHour() { p_->heavens.on(1.5f); }
 bool World::flownByHand() const { return !p_->autopilot; }
 void World::watch(int which, float side, float up, float away) { p_->mode = Mode::Free, p_->still = true, p_->watched = which, p_->watchedFrom = {side * kDegree, up * kDegree, away}; }
 bool World::seated() const { return p_->seated_ && p_->mode == Mode::Biplane && !p_->perished && !p_->pilotLost; }
+void World::lifelike(bool on) { p_->lifelike = on; }
 void World::play(bool on) {
     Impl& w = *p_;
     w.playing = on, w.heavens.led = on, w.unwatch();

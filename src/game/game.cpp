@@ -18,6 +18,7 @@ using match::Cause;
 namespace {
 // Black lacquer, brass, ivory; the light of the instruments; a red pencil.
 constexpr const char* kSkillWords[] = {"easy", "normal", "hard", "insane"};
+constexpr float kPatience = 30.0f;                     // seconds without the headset (or with it), then to the lobby
 constexpr Vec4 kInk{0.020f, 0.026f, 0.029f, 1.0f}, kBrass{0.80f, 0.62f, 0.32f, 1.0f}, kDim{0.46f, 0.36f, 0.19f, 1.0f}, kIvory{0.92f, 0.88f, 0.77f, 1.0f}, kGrey{0.60f, 0.58f, 0.51f, 1.0f}, kTeal{0.32f, 0.88f, 0.84f, 1.0f}, kRed{0.88f, 0.26f, 0.16f, 1.0f};
 Vec4 with(Vec4 c, float a) { c.w *= a; return c; }
 Vec4 four(Vec3 c, float a = 1.0f) { return {c.x, c.y, c.z, a}; }
@@ -51,7 +52,7 @@ void Game::host(bool lobby) {
     std::string why;
     match::Rules r;
     r.password = set.password, r.port = static_cast<std::uint16_t>(set.port), r.kills = set.kills, r.giftEvery = giftEvery, r.hour = static_cast<float>(set.clock) / 60.0f;
-    r.seed = land_;
+    r.seed = land_, r.headsets = wears();
     r.name = set.called.empty() ? set.name + "'s graveyard" : set.called, r.greeting = set.greeting, r.most = set.most, r.kicksToBan = set.kicks, r.slowest = set.slowest, r.talk = set.talk, r.mysteries = set.mysteries;
     if (const std::size_t e = file.find_last_of("/\\"); !file.empty()) { const std::string by = e == std::string::npos ? std::string() : file.substr(0, e + 1); r.bans = by + "bans.txt"; }
     r.open = [w = world_](Vec3 p) { return w->air().open(p); };
@@ -59,7 +60,7 @@ void Game::host(bool lobby) {
     if (set.router && !noRouter) router_.open(r.port);
     net::Address self;
     net::resolve("127.0.0.1", r.port, self);
-    client_.join(self, set.name, static_cast<std::uint8_t>(set.craft), static_cast<std::uint8_t>(set.tone), set.password, lobby), server_.host(client_.own());
+    client_.join(self, set.name, static_cast<std::uint8_t>(set.craft), static_cast<std::uint8_t>(set.tone), set.password, lobby, wears()), server_.host(client_.own());
     note_ = "Starting ...";
 }
 void Game::join(const std::string& to, bool lobby) {
@@ -71,8 +72,8 @@ void Game::join(const std::string& to, bool lobby) {
 void Game::leave(const std::string& why) {
     const bool hosted = server_.running();
     bots_.close(), world_->company({}), client_.leave(), router_.close(), server_.stop();
-    if (in_) wasSeat_ = world_->seated(), world_->play(false), world_->choose(1);
-    in_ = board_ = map_ = tab_ = talk_ = desk_ = false, news_.clear(), said_.clear(), quips_.clear(), line_.clear(), banning_ = 0;
+    if (in_) wasSeat_ = world_->seated(), world_->play(false), world_->lifelike(false), world_->choose(1);
+    amissFor_ = 0.0f, in_ = board_ = map_ = tab_ = talk_ = desk_ = false, news_.clear(), said_.clear(), quips_.clear(), line_.clear(), banning_ = 0;
     std::fill(flown_.begin(), flown_.end(), false);
     anew();   // (another land for the next match; whoever joins one gets its server's)
     note_ = why, go(why.empty() ? Page::Main : hosted ? Page::Host : Page::Join);
@@ -148,11 +149,11 @@ void Game::take() {
     }
 }
 void Game::frame(float dt, graveyard::Input& in, bool vr) {
-    now_ = clockNow(), time_ += dt, step_ = std::min(dt, 0.030f), rate_ += (1.0f / std::max(dt, 1e-3f) - rate_) * 0.05f, vr_ = vr;
+    now_ = clockNow(), time_ += dt, step_ = std::min(dt, 0.030f), rate_ += (1.0f / std::max(dt, 1e-3f) - rate_) * 0.05f, vr_ = worn_ = vr;
     if (looked_.valid() && looked_.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
         const auto [ok, a] = looked_.get();
         if (!ok) note_ = "There is no computer of that name or address";
-        else client_.join(a, set.name, static_cast<std::uint8_t>(set.craft), static_cast<std::uint8_t>(set.tone), set.password, toLobby_);
+        else client_.join(a, set.name, static_cast<std::uint8_t>(set.craft), static_cast<std::uint8_t>(set.tone), set.password, toLobby_, wears());
     }
     client_.tick(now_);
     if (client_.is() == match::Client::Is::Failed) { const std::string why = client_.why(); logMessage("match: %s", why.c_str()); leave(why); }
@@ -169,10 +170,10 @@ void Game::frame(float dt, graveyard::Input& in, bool vr) {
     if (client_.is() == match::Client::Is::In && !in_ && !stands) note_ = "Raising the mountains ...";
     if (client_.is() == match::Client::Is::In && !in_ && stands) {
         in_ = true, note_.clear();
-        world_->craft(set.craft), world_->play(true), world_->unlook(), world_->seat(wasSeat_), world_->tone(set.tone), world_->clock(client_.serverTime(now_));
+        world_->craft(set.craft), world_->play(true), world_->lifelike(client_.headsets()), world_->unlook(), world_->seat(wasSeat_), world_->tone(set.tone), world_->clock(client_.serverTime(now_));
         if (world_->mode() != graveyard::Mode::Biplane) world_->choose(1);
-        logMessage("match: in, as %d", client_.me());
-        if (server_.running()) bots_.open(world_->air(), server_, static_cast<std::uint16_t>(set.port), set.password, set.skill);
+        logMessage("match: in, as %d, a game %s headsets", client_.me(), client_.headsets() ? "for" : "without");
+        if (server_.running()) bots_.open(world_->air(), server_, static_cast<std::uint16_t>(set.port), set.password, set.skill, client_.headsets());
         if (server_.running()) for (int k = 0; k < set.bots; ++k) bots_.add();
     }
     if (in_ && (page_ == Page::Host || page_ == Page::Join) && client_.me() < match::kPlayers && client_.players()[client_.me()].lobby) go(Page::Lobby);
@@ -191,16 +192,19 @@ void Game::frame(float dt, graveyard::Input& in, bool vr) {
             f.at = s.at, f.vel = s.vel, f.turn = s.turn, f.moves = {s.moves[0], s.moves[1], s.moves[2], s.moves[3]}, f.throttle = s.throttle, f.power = s.power * 1.5f, f.flags = s.flags, f.flares = s.flares, f.fired = s.fired, f.tone = p.tone, f.craft = p.craft;
             world_->rival(k, &f), flown_[static_cast<std::size_t>(k)] = true;
         }
+        // The headset is off where all wear one, or on where nobody does: it flies by itself for a while (a headset is soon lost), then there is the lobby, and the server goes on.
+        amissFor_ = client_.headsets() == wears() ? 0.0f : amissFor_ + dt;
+        if (amissFor_ > kPatience && page_ != Page::Lobby) client_.lobby(), lostAt_ = -1.0, board_ = map_ = tab_ = false, go(Page::Lobby), logMessage("match: to the lobby, %s", client_.headsets() ? "no headset is worn" : "a headset is worn");
         // Dead: first one sees what comes of it; a push of the button, and there is the board; another, and one is back. (A button still held from before says nothing.)
-        const bool down = !busy() && (pushed_ || in.fire || in.flares > 0), any = down && !wasDown_;
+        const bool down = !busy() && !amiss() && (pushed_ || in.fire || in.flares > 0), any = down && !wasDown_;
         if (any) touchedAt_ = now_;
         wasDown_ = down;
         if (lostAt_ > 0.0 && page_ == Page::Flight && any && now_ - askedAt_ > 0.3) {
             if (!board_ && now_ - lostAt_ > 0.4) board_ = true, askedAt_ = now_;
             else if (board_ && overAt_ < 0.0 && now_ - lostAt_ > 1.0) client_.ready(), askedAt_ = now_;
         }
-        const bool level = page_ == Page::Flight && busy();
-        if (page_ != Page::Flight || lostAt_ > 0.0 || busy()) { const graveyard::Input was = in; in = {}, in.headset = was.headset, in.gaze = was.gaze; if (page_ == Page::Flight && !busy()) in.lookX = was.lookX + was.aimX, in.lookY = was.lookY + was.aimY; }   // (the mouse that flew it looks about now)
+        const bool level = page_ == Page::Flight && (busy() || amiss());
+        if (page_ != Page::Flight || lostAt_ > 0.0 || busy() || amiss()) { const graveyard::Input was = in; in = {}, in.headset = was.headset, in.gaze = was.gaze; if (page_ == Page::Flight && !busy()) in.lookX = was.lookX + was.aimX, in.lookY = was.lookY + was.aimY; }   // (the mouse that flew it looks about now)
         in.level = level;
         if (lostAt_ > 0.0 && page_ == Page::Flight && now_ - std::max(lostAt_, touchedAt_) > 5.0) world_->watch();   // nothing asked for: how do the others fare
     } else {
@@ -252,6 +256,7 @@ void Game::go(const std::string& n) {
     else if (n == "map") map_ = !map_;
     else if (n == "board") tab_ = !tab_;
     else if (n == "push") pushed_ = true;
+    else if (n == "bare") asWorn = false;                // (never the other way about)
     else if (n == "down") ++hands_.up;
     else if (n == "enter") hands_.enter = true;
     else if (n == "escape") { if (page_ == Page::Flight) go(Page::Pause); else hands_.back = true; }
@@ -276,6 +281,7 @@ bool Game::event(const SDL_Event& e) {
         if (!was) (k == SDL_SCANCODE_F4 ? talk_ : desk_) = true, banning_ = 0, dropped_ = false, focus_ = 0;
         return true;
     }
+    if (menu && k == SDL_SCANCODE_V && !writing_ && !busy() && !(e.key.mod & SDL_KMOD_CTRL)) return e.key.repeat;   // (the headset, from the menu too)
     if (menu) {
         const bool pad = !(e.key.mod & SDL_KMOD_NUM);     // (the number pad's arrows, while they are arrows)
         const int up = hands_.up, along = hands_.along, next = hands_.next;
@@ -311,6 +317,11 @@ bool Game::event(const SDL_Event& e) {
     if (k == SDL_SCANCODE_T) { hourOn(); return true; }
     // (what the screen saver had, and a match has not: other cameras, the autopilot, another hour)
     return (k >= SDL_SCANCODE_2 && k <= SDL_SCANCODE_0) || (k >= SDL_SCANCODE_KP_2 && k <= SDL_SCANCODE_KP_0) || k == SDL_SCANCODE_RETURN || k == SDL_SCANCODE_KP_ENTER || k == SDL_SCANCODE_F || k == SDL_SCANCODE_BACKSPACE;
+}
+bool Game::mayWear() {
+    if (looks()) return true;
+    news("This game is without headsets: V works in the main menu", kGrey);
+    return false;
 }
 std::string Game::log() const {
     std::string s = "page " + std::to_string(static_cast<int>(page_)) + (in_ ? " in" : "") + (board_ ? " board" : "") + " note '" + note_ + "'";
@@ -690,6 +701,8 @@ void Game::hangar(bool joining) {
     title(w * 0.5f, 40.0f, joining ? "JOIN THE GAME" : "START THE GAME", 56.0f);
     const Craft& c = kCrafts[std::clamp(set.craft, 0, 5)];
     ui_.text(w * 0.5f, 116.0f, 30.0f, c.who, kBrass, 1, Ui::Deco, 4.0f), ui_.text(w * 0.5f, 152.0f, 21.0f, c.what, kGrey, 1);
+    ui_.text(60.0f, 118.0f, 21.0f, wears() ? "HEADSET ON" : "MOUSE, KEYBOARD, STICK", wears() ? kTeal : kBrass, 0, Ui::Strong, 2.0f);
+    ui_.text(60.0f, 150.0f, 19.0f, joining ? wears() ? "Only games for headsets let you in" : "Games for headsets do not let you in" : wears() ? "Only players with headsets can join" : "Players with headsets cannot join", kGrey);
     lacquer(x, y, p, 1080.0f - y - 28.0f, 0.90f);
     float at = y + 26.0f;
     if (joining) { field(x + 46.0f, at, p - 92.0f, "ADDRESS OF THE SERVER", set.server, 80), at += 84.0f; }
@@ -697,8 +710,8 @@ void Game::hangar(bool joining) {
     if (!joining) flipClock(w - 414.0f, 232.0f);
     const bool busy = looked_.valid() || client_.is() == match::Client::Is::Joining;
     ui_.text(x + 46.0f, at - 4.0f, 21.0f, std::string("Pilot: ") + set.name, kIvory);
-    if (!note_.empty()) ui_.text(x + 46.0f, at + 26.0f, 21.0f, note_, busy ? kTeal : kRed);
-    else ui_.text(x + 46.0f, at + 26.0f, 21.0f, joining ? "The password is the one under Settings" : "Port " + std::to_string(set.port) + ",  " + (set.password.empty() ? "no password" : "with a password") + ",  " + std::to_string(set.kills) + (set.kills == 1 ? " kill wins" : " kills win"), kGrey);
+    if (!note_.empty()) ui_.text(x + 46.0f, at + 68.0f, 21.0f, note_, busy ? kTeal : kRed);   // (under the buttons: it may be long)
+    ui_.text(x + 46.0f, at + 26.0f, 21.0f, joining ? "The password is the one under Settings" : "Port " + std::to_string(set.port) + ",  " + (set.password.empty() ? "no password" : "with a password") + ",  " + std::to_string(set.kills) + (set.kills == 1 ? " kill wins" : " kills win"), kGrey);
     if (key(x + p - 470.0f - 220.0f - 210.0f, at, 190.0f, 58.0f, "BACK") || hands_.back) { if (busy) leave(); else go(Page::Main); note_.clear(); return; }
     if (key(x + p - 470.0f, at, 424.0f, 58.0f, busy ? "ONE MOMENT ..." : "TO THE GRAVEYARDS  >", true) && !busy) { if (joining) join(set.server, false); else host(false); }
     if (key(x + p - 470.0f - 220.0f, at, 200.0f, 58.0f, "LOBBY FIRST") && !busy) { if (joining) join(set.server, true); else host(true); }
@@ -758,7 +771,7 @@ void Game::options() {
             break;
         case 4:
             yes(row(), "Look for a headset by itself", set.headset), yes(row(), "Darken the edges when it goes fast", set.comfort), yes(row(), "Both eyes in one go", set.onePass);
-            say("V puts the headset on and off at any time; R sits you straight ahead.");
+            say("V puts the headset on and off; R sits you straight ahead. With it on you play with others who wear one, never with mouse and keyboard.");
             say("Both eyes in one go is quicker on some graphics cards and slower on others.");
             break;
         case 5: {
@@ -815,7 +828,7 @@ void Game::board(float left, float p, float top, float tall) {   // left below 0
     lacquer(x, y, p, h, 0.88f);
     const bool over = overAt_ > 0.0, lost = lostAt_ > 0.0;
     title(mid, y + 22.0f, over ? "THE MATCH IS WON" : "THE MATCH", 42.0f);
-    ui_.text(mid, y + 82.0f, 24.0f, over ? "BY " + upper(winner_) : lost ? upper(lostTo_) : (client_.killsToWin() == 1 ? std::string("1 KILL WINS") : std::to_string(client_.killsToWin()) + " KILLS WIN"), over ? kTeal : lost ? kRed : kBrass, 1, Ui::Strong, 2.0f);
+    ui_.text(mid, y + 82.0f, 24.0f, over ? "BY " + upper(winner_) : lost ? upper(lostTo_) : (client_.killsToWin() == 1 ? std::string("1 KILL WINS") : std::to_string(client_.killsToWin()) + " KILLS WIN") + (client_.headsets() ? "  \xC2\xB7  HEADSETS ONLY" : ""), over ? kTeal : lost ? kRed : kBrass, 1, Ui::Strong, 2.0f);
     const float s = p / 940.0f, c[5] = {x + 50.0f, x + 118.0f, x + 610.0f * s, x + 740.0f * s, x + p - 60.0f};
     float at = y + 128.0f;
     ui_.text(c[1], at, 18.0f, "PILOT", kDim, 0, Ui::Strong, 2.0f), ui_.text(c[2], at, 18.0f, "KILLS", kDim, 2, Ui::Strong, 2.0f), ui_.text(c[3], at, 18.0f, "LOST", kDim, 2, Ui::Strong, 2.0f), ui_.text(c[4], at, 18.0f, "DELAY, MS", kDim, 2, Ui::Strong, 2.0f);
@@ -919,7 +932,7 @@ void Game::lobby() {
     backdrop();
     const float w = ui_.wide(), p = std::min(1500.0f, w - 80.0f), x = (w - p) * 0.5f, y = 150.0f, h = 560.0f, l = 520.0f;
     ui_.plate(0.0f, 0.0f, w, 124.0f, {0.012f, 0.016f, 0.018f, 0.85f}), ui_.plate(0.0f, 124.0f, w, 2.0f, kBrass);
-    title(w * 0.5f, 30.0f, "THE LOBBY", 52.0f);
+    title(w * 0.5f, 30.0f, client_.headsets() ? "THE LOBBY  \xC2\xB7  HEADSETS ONLY" : "THE LOBBY", 52.0f);
     lacquer(x, y, l, h, 0.93f);
     std::vector<match::Player> all;
     int up = 0;
@@ -944,7 +957,8 @@ void Game::lobby() {
     if (server_.running()) ui_.text(a + 46.0f, down + 26.0f, 18.0f, "F5 brings a computer pilot, F6 sends one away", kGrey);
     ui_.text(a + 46.0f, down, 20.0f, s, kIvory);
     if (key(a + q - 470.0f - 220.0f, down, 200.0f, 58.0f, server_.running() ? "END IT" : "LEAVE")) { leave(); return; }
-    if (key(a + q - 470.0f, down, 424.0f, 58.0f, "INTO THE AIR  >", true) && now_ - askedAt_ > 0.5) askedAt_ = now_, client_.ready(static_cast<std::uint8_t>(set.craft), static_cast<std::uint8_t>(set.tone));
+    const bool fits = client_.headsets() == wears();
+    if (key(a + q - 470.0f, down, 424.0f, 58.0f, fits ? "INTO THE AIR  >" : client_.headsets() ? "PUT THE HEADSET ON" : "TAKE THE HEADSET OFF", true) && fits && now_ - askedAt_ > 0.5) askedAt_ = now_, client_.ready(static_cast<std::uint8_t>(set.craft), static_cast<std::uint8_t>(set.tone));
 }
 
 // ==== whoever runs the server ====
@@ -1112,6 +1126,14 @@ void Game::flight() {
         if (now_ - lostAt_ > 1.2) ui_.text(w * 0.5f, 922.0f, 22.0f, "MOUSE BUTTON OR SPACE", with(kIvory, set.calm ? 0.8f : 0.55f + 0.25f * std::sin(time_ * 4.0f)), 1, Ui::Strong, 2.0f);
     }
 }
+void Game::apart() {
+    const float p = 860.0f, x = (ui_.wide() - p) * 0.5f, y = 130.0f, mid = ui_.wide() * 0.5f;
+    lacquer(x, y, p, 146.0f, 0.90f);
+    ui_.text(mid, y + 26.0f, 30.0f, client_.headsets() ? "THIS GAME IS FOR HEADSETS ONLY" : "THIS GAME IS WITHOUT HEADSETS", kRed, 1, Ui::Deco, 3.0f);
+    const std::string left = std::to_string(std::max(static_cast<int>(std::ceil(kPatience - amissFor_)), 0));
+    ui_.text(mid, y + 72.0f, 23.0f, client_.headsets() ? "Put yours on again: V. Until then it flies by itself" : "Take yours off. Until then it flies by itself", kIvory, 1);
+    ui_.text(mid, y + 104.0f, 20.0f, "To the lobby in " + left + (left == "1" ? " second" : " seconds"), kGrey, 1);
+}
 void Game::draw(int w, int h, bool vr) {
     ui_.begin(w, h, hands_, static_cast<float>(set.letters) * 0.01f);
     count_ = 0, writing_ = false, vr_ = vr, spots_.clear(), crafts_ = -1;
@@ -1123,7 +1145,7 @@ void Game::draw(int w, int h, bool vr) {
         case Page::Options: options(); break;
         case Page::Credits: credits(); break;
         case Page::Pause: pause(); break;
-        case Page::Flight: flight(); break;
+        case Page::Flight: flight(); if (amiss()) apart(); break;
         case Page::Lobby: lobby(); break;
     }
     if (page_ == drawn && !talk_) walk(); else led_ = false;

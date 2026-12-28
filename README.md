@@ -56,9 +56,14 @@ Windows was copied from one image can have the same one.
 
 The server checks what it is told, power-ups included: nobody has one that the server has not given. Somebody who rewrites the program can still aim better than a person.
 
+**With and without a headset.** The two play apart, for with a mouse one turns and aims much quicker. Start a game with the headset on, and only players with headsets
+can join it; start it without, and only players without. A dedicated server has a tick for it, "VR players only", which counts from its next start. In a game for headsets
+the aeroplanes turn as real ones do: 69 degrees a second round, 46 nose up, 20 to the side, and no more than 6 G. Whoever takes the headset off there is flown by
+the aeroplane itself for half a minute, and is then in the lobby; the match goes on. Joystick, throttle and pad work in both.
+
 **Computer pilots.** On your own server F5 brings one, F6 sends one away. They come in any aeroplane and any colour, and look like everybody else, on the
 leaderboard too. SETTINGS, GAME says how good they are: EASY, NORMAL, HARD or INSANE. They fly the same aeroplanes by the same rules, are hurt the same, and
-see an enemy only as late as a person would (0.8, 0.4, 0.34 and 0.28 seconds). EASY turns with 3 G at most, NORMAL with 4, HARD with 6, INSANE with 10. If the server is full and a person wants in, one of them leaves.
+see an enemy only as late as a person would (0.8, 0.4, 0.34 and 0.28 seconds). EASY turns with 3 G at most, NORMAL with 4, HARD with 6, INSANE with 10; in a game for headsets it is 2, 3, 4 and 5 G, and they turn no quicker than you. If the server is full and a person wants in, one of them leaves.
 They also talk: they mock whom they shoot down, rage when they are shot down, and curse the weather when they fly into a wreck. Each of the six has a manner of its own, and
 235 lines. It stands at the top of the picture, not in the chat; SETTINGS, GAME turns it off.
 

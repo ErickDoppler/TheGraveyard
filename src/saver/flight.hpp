@@ -67,21 +67,27 @@ inline mc::Vec3 follows(const mc::Basis& b, mc::Vec3 want) {
     const float turn = std::remainder(headingOf(want) - headingOf(f), kTau) * std::sqrt(std::max(1.0f - f.y * f.y, 0.0f));
     return {clampf((clampf(turn * 2.4f, -1.25f, 1.25f) - bank) * 1.5f, -1.0f, 1.0f), clampf(up * 3.2f, -1.0f, 1.0f), clampf(over * 2.2f, -1.0f, 1.0f)};
 }
+// How quickly it answers: radians a second for a whole push of the stick at 40 m/s (at more, up to 1.15 times that), and how soon the push is felt.
+struct Able { float roll, pitch, yaw, ease; };
+inline constexpr Able kLively{2.5f, 1.15f, 0.55f, 5.0f};       // what the game was made with: 165 degrees a second round, 76 up
+inline constexpr Able kLifelike{1.05f, 0.70f, 0.30f, 3.5f};    // where all wear headsets: 69 round, 46 up, 20 to the side, as such an aeroplane does
+inline constexpr float kLifelikeForce = 6.0f;                  // and nobody there is pulled harder than so many G
 // How hard a turn weighs on whoever sits in it, in G, level flight 1: `lean` is the slow way round a leaning wing carries it, radians a second.
 inline float weighs(const mc::Basis& b, mc::Vec3 rates, float speed, float lean, float share = 1.0f) {
     const mc::Vec3 up{0.0f, 1.0f, 0.0f};
     return mc::length(up + mc::cross(b.forward(), up) * (lean * speed / 9.81f) + (b.y * rates.x + b.x * rates.z) * (share * speed / 9.81f));
 }
 // One step by hand, and how far it has gone. `stick`: right, nose up, to the right; `limbs`: how well the pilot's obey; `tick`: a clock, for what trembles; `most`: more G than that it is not pulled, 0: as it can.
-inline mc::Vec3 flies(Plane& p, const Damage& damage, mc::Vec3 stick, float limbs, bool fast, float alive, bool grounded, float& fall, float tick, float dt, float most = 0.0f) {
+inline mc::Vec3 flies(Plane& p, const Damage& damage, mc::Vec3 stick, float limbs, bool fast, float alive, bool grounded, float& fall, float tick, float dt, float most = 0.0f, const Able& can = kLively) {
     using namespace mc;
     Basis& b = p.own;
     const Vec3 at = p.at.f();
     if (const float was = p.boost; was != p.faster) p.boost += clampf(p.faster - was, -0.25f * dt, 0.25f * dt), p.speed *= p.boost / was;   // (in a second or so)
-    const float grip = clampf(p.speed / 40.0f, 0.30f, 1.15f), ease = 1.0f - std::exp(-dt * 5.0f * limbs);
+    const float grip = clampf(p.speed / 40.0f, 0.30f, 1.15f), ease = 1.0f - std::exp(-dt * can.ease * limbs), tame = can.pitch / kLively.pitch;
     // What is no longer there no longer steers; and the side that has lost its wing goes down.
     const float lift_ = (damage.lift[0] + damage.lift[1]) * 0.5f, loose_ = clampf((0.62f - damage.tail) * 2.0f, 0.0f, 1.0f);
-    p.rates += (Vec3{stick.y * 1.15f * grip * damage.elevator - loose_ * (0.55f + 0.6f * std::sin(tick * 1.7f)), stick.x * 2.5f * grip * damage.ailerons + (damage.lever[0] - damage.lever[1]) * 3.4f * grip, stick.z * 0.55f * grip * damage.rudder + 0.22f * damage.askew * p.throttle * grip + (damage.lift[0] - damage.lift[1]) * 0.9f + loose_ * 0.8f * std::sin(tick * 1.1f)} - p.rates) * ease;
+    const Vec3 asked{stick.y * kLively.pitch * grip * damage.elevator - loose_ * (0.55f + 0.6f * std::sin(tick * 1.7f)), stick.x * kLively.roll * grip * damage.ailerons + (damage.lever[0] - damage.lever[1]) * 3.4f * grip, stick.z * kLively.yaw * grip * damage.rudder + 0.22f * damage.askew * p.throttle * grip + (damage.lift[0] - damage.lift[1]) * 0.9f + loose_ * 0.8f * std::sin(tick * 1.1f)};
+    p.rates += (Vec3{asked.x * tame, asked.y * (can.roll / kLively.roll), asked.z * (can.yaw / kLively.yaw)} - p.rates) * ease;   // (what a wound does to it is as much slower: it can still be held)
     if (grounded) p.rates.y *= 0.2f;
     if (const float lean = 9.81f / std::max(p.speed, 22.0f) * -b.x.y * 1.15f; most > 0.0f && !grounded && loose_ <= 0.0f && weighs(b, p.rates, p.speed, lean) > most) {
         float less = 0.0f, more = 1.0f;
@@ -98,8 +104,8 @@ inline mc::Vec3 flies(Plane& p, const Damage& damage, mc::Vec3 stick, float limb
     // the sky's end, and the end of the coast: it is turned away from them (from nothing else)
     const Vec3 f = b.forward();
     const Vec3 level = length(cross(f, {0.0f, 1.0f, 0.0f})) > 0.05f ? normalize(cross(f, {0.0f, 1.0f, 0.0f})) : b.x;
-    if (at.y > 2400.0f && f.y > -0.1f) roundBy(b, level, -std::min((at.y - 2400.0f) * 0.004f, 1.2f) * dt);
-    if (std::max(std::abs(at.x), std::abs(at.z)) > 19500.0f) roundBy(b, {0.0f, 1.0f, 0.0f}, -clampf(std::remainder(headingOf(at * -1.0f) - headingOf(f), kTau), -0.8f, 0.8f) * dt);
+    if (at.y > 2400.0f && f.y > -0.1f) roundBy(b, level, -std::min((at.y - 2400.0f) * 0.004f, 1.2f) * tame * dt);
+    if (std::max(std::abs(at.x), std::abs(at.z)) > 19500.0f) roundBy(b, {0.0f, 1.0f, 0.0f}, -clampf(std::remainder(headingOf(at * -1.0f) - headingOf(f), kTau), -0.8f, 0.8f) * tame * dt);
     // slow, its nose drops
     const float slow = std::max(27.0f - p.speed, 0.0f);
     if (slow > 0.0f && b.forward().y > -0.5f && !grounded) roundBy(b, level, -slow * 0.055f * dt);

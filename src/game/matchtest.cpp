@@ -709,9 +709,9 @@ struct Yard : graveyard::Air {
     const graveyard::biplane::Shape& shape(int k) override { return shapes[k]; }
     const graveyard::Solid& solid(int k) override { return solids[k]; }
 };
-struct Tally { float force = 0.0f; double time = 0.0, shotAt = 0.0; long counted = 0, met = 0; int kills = 0, shot = 0, bled = 0, crashed = 0, whole = 0, taken = 0, hides = 0; std::string into; };
+struct Tally { float force = 0.0f, round = 0.0f, up = 0.0f; double time = 0.0, shotAt = 0.0; long counted = 0, met = 0; int kills = 0, shot = 0, bled = 0, crashed = 0, whole = 0, taken = 0, hides = 0; std::string into; };
 // So many of them against each other, much faster than the clock: who does how well.
-static std::vector<Tally> fight(Yard& yard, const std::vector<int>& skills, double seconds, std::uint64_t seed, int manner = -1, int craft = -1) {
+static std::vector<Tally> fight(Yard& yard, const std::vector<int>& skills, double seconds, std::uint64_t seed, int manner = -1, int craft = -1, bool lifelike = false) {
     using namespace game;
     const std::size_t n = skills.size();
     std::vector<Pilot> all(n);
@@ -721,7 +721,7 @@ static std::vector<Tally> fight(Yard& yard, const std::vector<int>& skills, doub
     std::vector<double> firedAt(n, -9.0);
     std::vector<Hanging> gifts;
     mc::Rng r(seed);
-    for (std::size_t k = 0; k < n; ++k) { all[k].is(yard, craft >= 0 ? craft : static_cast<int>(r.below(6)), skills[k], seed * 31 + k); if (manner >= 0) all[k].manner(static_cast<Manner>(manner)); all[k].begin(r.range(-2000.0f, 2000.0f), r.range(-2000.0f, 2000.0f)); }
+    for (std::size_t k = 0; k < n; ++k) { all[k].is(yard, craft >= 0 ? craft : static_cast<int>(r.below(6)), skills[k], seed * 31 + k), all[k].lifelike(lifelike); if (manner >= 0) all[k].manner(static_cast<Manner>(manner)); all[k].begin(r.range(-2000.0f, 2000.0f), r.range(-2000.0f, 2000.0f)); }
     std::vector<Contact> seen(match::kPlayers);
     std::vector<std::vector<Pilot::Hit>> hits(n);
     int id = 0;
@@ -740,6 +740,7 @@ static std::vector<Tally> fight(Yard& yard, const std::vector<int>& skills, doub
             if (all[k].flies() && was.speed > 30.0f && was.at.y < 2390.0 && std::max(std::abs(was.at.x), std::abs(was.at.z)) < 19490.0 && all[k].plane().at.y > yard.ground(static_cast<float>(was.at.x), static_cast<float>(was.at.z)) + 12.0f && !all[k].health().critical(all[k].damage())) {   // what the turn weighed (at the end of the sky and of the coast the air itself turns everybody)
                 const mc::Vec3 a = (all[k].plane().own.forward() - was.own.forward()) * (was.speed * 60.0f / 9.81f) + mc::Vec3{0.0f, 1.0f, 0.0f};
                 of[k].force = std::max(of[k].force, mc::length(a));
+                if (const graveyard::Damage& d = all[k].damage(); d.elevator > 0.95f && d.ailerons > 0.95f && d.rudder > 0.95f && d.tail > 0.95f && std::min(d.lift[0], d.lift[1]) > 0.95f) of[k].round = std::max(of[k].round, std::abs(all[k].plane().rates.y)), of[k].up = std::max(of[k].up, std::abs(all[k].plane().rates.x));
             }
             hits[k] = std::move(all[k].hits), all[k].hits.clear();
             for (const int g : all[k].wants) for (std::size_t j = 0; j < gifts.size(); ++j) if (gifts[j].id == g) { all[k].has(gifts[j].kind), gifts.erase(gifts.begin() + static_cast<std::ptrdiff_t>(j)), ++of[k].taken; break; }
@@ -807,6 +808,87 @@ static void pilots() {
     OK((whole[0] + whole[1] + whole[2] + whole[3]) * 50.0 < flew / 60.0, "one crash that was nobody's doing in %.0f minutes of flying", flew / 60.0 / std::max(whole[0] + whole[1] + whole[2] + whole[3], 1));
     OK(taken > 40, "%d gifts fetched", taken);
     OK(of[3].hides > 5, "the best ones got behind something %d times", of[3].hides);
+}
+// Games for headsets: who is let in, how an aeroplane turns there, and how the computer's pilots do.
+static void headsets() {
+    using namespace game;
+    {
+        Rules rules;
+        rules.port = 27996, rules.headsets = true;
+        Server worn, bare;
+        OK(worn.start(rules), "a server for headsets");
+        rules.port = 27997, rules.headsets = false;
+        OK(bare.start(rules), "and one without");
+        net::Address a, b;
+        net::resolve("127.0.0.1", 27996, a), net::resolve("127.0.0.1", 27997, b);
+        Client all[4];
+        const auto settle = [&] { for (const double end = now() + 3.0; now() < end;) { bool busy = false; for (Client& c : all) c.tick(now()), busy = busy || c.is() == Client::Is::Joining; if (!busy) return; std::this_thread::sleep_for(std::chrono::milliseconds(3)); } };
+        all[0].join(a, "Worn", 0, 0, "", false, true), all[1].join(a, "Bare", 0, 1, "", true, false), all[2].join(b, "Worn", 0, 0, "", true, true), all[3].join(b, "Bare", 0, 1, "", false, false), settle();
+        OK(all[0].is() == Client::Is::In && all[0].headsets(), "with a headset into the one for headsets");
+        OK(all[1].is() == Client::Is::Failed && all[1].why().find("headset") != std::string::npos, "without: %s", all[1].why().c_str());
+        OK(all[2].is() == Client::Is::Failed && all[2].why().find("mouse") != std::string::npos, "with one into the other: %s", all[2].why().c_str());
+        OK(all[3].is() == Client::Is::In && !all[3].headsets(), "without one into that");
+        rules.headsets = false, worn.rules(rules);
+        for (const double end = now() + 0.5; now() < end;) all[0].tick(now()), std::this_thread::sleep_for(std::chrono::milliseconds(3));
+        all[1].join(a, "Bare", 0, 1, "", false, false), settle();
+        OK(all[1].is() == Client::Is::Failed && all[0].is() == Client::Is::In, "it stays what it is while it runs");
+        static Yard yard;
+        Bots some;
+        some.open(yard, worn, 27996, "", kNormal, true), some.add();
+        int here = 0;
+        for (const double end = now() + 3.0; now() < end && here < 2;) { all[0].tick(now()), here = 0; for (const Player& p : all[0].players()) here += p.in; std::this_thread::sleep_for(std::chrono::milliseconds(3)); }
+        OK(here == 2, "the computer's pilots are there as ever");
+        some.close();
+    }
+    {   // the stick, pushed as far as it goes
+        const auto flown = [](bool real, mc::Vec3 stick, float& g) {
+            graveyard::Plane p;
+            p.at.y = 1000.0, p.own = mc::basisFromYawPitch(0.0f, 0.0f), p.loose = true, p.throttle = 1.0f, p.speed = 90.0f;
+            graveyard::biplane::Shape const& s = [] () -> const graveyard::biplane::Shape& { static Yard y; return y.shape(0); }();
+            graveyard::Damage d;
+            d.shape = &s, d.fresh();
+            float fall = 0.0f, most = 0.0f;
+            g = 0.0f;
+            for (int k = 0; k < 90; ++k) {
+                const mc::Basis was = p.own;
+                const float v = p.speed;
+                graveyard::flies(p, d, stick, 1.0f, false, 1.0f, false, fall, static_cast<float>(k) / 60.0f, 1.0f / 60.0f, real ? graveyard::kLifelikeForce : 0.0f, real ? graveyard::kLifelike : graveyard::kLively);
+                g = std::max(g, mc::length((p.own.forward() - was.forward()) * (v * 60.0f / 9.81f) + mc::Vec3{0.0f, 1.0f, 0.0f})), most = std::max({most, std::abs(p.rates.x), std::abs(p.rates.y), std::abs(p.rates.z)});
+            }
+            return most * 57.29578f;
+        };
+        float g = 0.0f, a = 0.0f, b = 0.0f, c = 0.0f;
+        const float roll = flown(true, {1.0f, 0.0f, 0.0f}, g), pull = flown(true, {0.0f, 1.0f, 0.0f}, a), foot = flown(true, {0.0f, 0.0f, 1.0f}, b), was = flown(false, {1.0f, 0.0f, 0.0f}, c);
+        float wild = 0.0f;
+        flown(false, {0.0f, 1.0f, 0.0f}, wild);
+        OK(roll > 50.0f && roll < 75.0f && pull > 15.0f && pull < 50.0f && foot < 25.0f, "a player's aeroplane there: %.0f degrees a second round, %.0f nose up, %.0f to the side", static_cast<double>(roll), static_cast<double>(pull), static_cast<double>(foot));
+        OK(a > 5.0f && a < 6.3f, "and %.1f G at the most", static_cast<double>(a));
+        OK(was > 150.0f && wild > 9.0f, "elsewhere as before: %.0f degrees, %.1f G", static_cast<double>(was), static_cast<double>(wild));
+    }
+    static Yard yard;
+    std::vector<std::thread> at;
+    std::vector<std::vector<Tally>> own(kSkills), mixed(16);
+    for (std::size_t s = 0; s < own.size(); ++s) at.emplace_back([&, s] { own[s] = fight(yard, std::vector<int>(6, static_cast<int>(s)), 900.0, 311 + s, -1, -1, true); });
+    for (std::size_t s = 0; s < mixed.size(); ++s) at.emplace_back([&, s] { mixed[s] = fight(yard, {0, 0, 1, 1, 2, 2, 3, 3}, 700.0, 401 + s, -1, -1, true); });
+    for (std::thread& t : at) t.join();
+    double worth[kSkills] = {}, flew = 0.0;
+    float g[kSkills] = {}, round = 0.0f, up = 0.0f;
+    int alone = 0, crashed = 0;
+    std::string into;
+    for (int s = 0; s < kSkills; ++s) {
+        int kills = 0, lost = 0;
+        const auto takes = [&](const Tally& t) { g[s] = std::max(g[s], t.force), round = std::max(round, t.round), up = std::max(up, t.up), alone += t.whole, crashed += t.crashed, flew += t.time, into += t.into; };
+        for (const Tally& t : own[static_cast<std::size_t>(s)]) takes(t);
+        for (const auto& m : mixed) for (int k = 0; k < 2; ++k) { const Tally& t = m[static_cast<std::size_t>(s * 2 + k)]; takes(t), kills += t.kills, lost += t.shot + t.crashed; }
+        const Tally t = sum(own[static_cast<std::size_t>(s)], 0, 6);
+        std::printf("      %-9s among themselves %.2f kills a minute, %d shot, %d crashed\n", kSkillNames[s], t.kills * 60.0 / t.time, t.shot, t.crashed);
+        worth[s] = static_cast<double>(kills) / std::max(lost, 1);
+    }
+    OK(g[0] < 2.2f && g[1] < 3.2f && g[2] < 4.3f && g[3] < 5.4f, "the hardest turn of each: %.1f, %.1f, %.1f, %.1f G", static_cast<double>(g[0]), static_cast<double>(g[1]), static_cast<double>(g[2]), static_cast<double>(g[3]));
+    OK(round * 57.3f < 75.0f && up * 57.3f < 50.0f, "none quicker than %.0f degrees a second round, %.0f nose up", static_cast<double>(round * 57.3f), static_cast<double>(up * 57.3f));
+    OK(worth[0] < worth[1] && worth[1] < worth[2] && worth[2] < worth[3], "kills for each time lost: %.2f, %.2f, %.2f, %.2f", worth[0], worth[1], worth[2], worth[3]);
+    OK(alone * 30.0 < flew / 60.0, "%d crashes that were nobody's doing (%d with those shot up) in %.0f minutes", alone, crashed, flew / 60.0);
+    std::printf("      lost without a bullet: %s\n", into.substr(0, 600).c_str());
 }
 // The same as clients of a real server: they come and go, and make room.
 static void bots() {
@@ -908,7 +990,7 @@ static void bots() {
 
 int main(int argc, char** argv) {
     std::setvbuf(stdout, nullptr, _IONBF, 0);
-    const std::string only = argc > 1 ? argv[1] : "";   // rules | crafts | wire | gifts | rights | powers | hours | pilots | bots: that alone, so that they can go side by side
+    const std::string only = argc > 1 ? argv[1] : "";   // rules | crafts | wire | gifts | rights | powers | hours | pilots | headsets | bots: that alone, so that they can go side by side
     if (only.empty() || only == "rules") rules();
     if (only.empty() || only == "crafts") crafts();
     if (only.empty() || only == "wire") wire();
@@ -918,6 +1000,7 @@ int main(int argc, char** argv) {
     if (only.empty() || only == "powers") powers();
     if (only.empty() || only == "hours") hours();
     if (only.empty() || only == "pilots") pilots();
+    if (only.empty() || only == "headsets") headsets();
     if (only.empty() || only == "bots") bots();
     std::printf(failed ? "%d FAILED\n" : "all is well\n", failed);
     return failed != 0;

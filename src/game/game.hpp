@@ -25,6 +25,7 @@ public:
     bool noRouter = false;                              // (development)
     double giftEvery = match::kGiftEvery;               // (development)
     std::uint64_t landIs = 0;                           // (development) always this land
+    bool asWorn = false;                                // (development, hidden windows only) as if a headset was worn
     bool changed = true;                                // a setting: main.cpp takes them over, and clears it
     bool quits = false;
 
@@ -41,7 +42,12 @@ public:
     bool busy() const { return talk_ || desk_; }        // in the air, but the hands are at the keys: the aeroplane flies itself
     bool pointer() const { return page_ != Page::Flight || busy(); }
     bool writes() const { return writing_; }            // letters are being typed
-    bool panel() const { return page_ != Page::Flight || board_ || map_ || tab_ || busy(); }   // something to read: in the headset a board is hung up for it
+    // Games with headsets and games without are apart: with a mouse one turns and aims so much quicker. What one wears when a game begins, it is for.
+    bool wears() const { return worn_ || asWorn; }
+    bool mayWear();                                     // V: not in the middle of a game without them
+    bool looks() const { return client_.is() == match::Client::Is::Off || client_.is() == match::Client::Is::Failed || (inMatch() && client_.headsets()); }   // a headset may be looked for
+    bool wants() const { return in_ && client_.headsets() && !wears() && page_ == Page::Lobby; }   // and has to be
+    bool panel() const { return page_ != Page::Flight || amiss() || board_ || map_ || tab_ || busy(); }   // something to read: in the headset a board is hung up for it
     bool inMatch() const { return client_.is() == match::Client::Is::In; }
     float quiet() const { return page_ == Page::Flight || page_ == Page::Pause ? 1.0f : hides() ? 0.0f : 0.35f; }
     void go(Page p) { talk_ = desk_ = false, page_ = p, focus_ = p == Page::Host ? set.craft : p == Page::Lobby ? 8 : 0, scroll_ = 0.0f; if (world_) world_->hold(p == Page::Host || in_); if (p == Page::Host && world_) world_->setHour(static_cast<float>(set.clock) / 60.0f), flaps_[0] = flaps_[1] = {}; }
@@ -54,6 +60,8 @@ public:
     std::string log() const;                            // (development)
 
 private:
+    bool amiss() const { return in_ && amissFor_ > 1.5f; }   // the headset is off in a game for headsets, or on in one without
+    void apart();                                       // and that is said
     void host(bool lobby);
     void join(const std::string& to, bool lobby);
     void leave(const std::string& why = {});
@@ -134,7 +142,8 @@ private:
     std::uint64_t land_ = 1, landDrawn_ = 0;            // the seed of what lies round the graveyard
     std::future<std::vector<std::uint8_t>> landChart_;
     void anew();
-    bool in_ = false, board_ = false, map_ = false, tab_ = false, writing_ = false, pushed_ = false, wasDown_ = false, vr_ = false, wasSeat_ = true;
+    bool in_ = false, board_ = false, map_ = false, tab_ = false, writing_ = false, pushed_ = false, wasDown_ = false, vr_ = false, worn_ = false, wasSeat_ = true;
+    float amissFor_ = 0.0f;                             // seconds
     int focus_ = 0, count_ = 0, page2_ = 0;
     float scroll_ = 0.0f, turn_ = 30.0f, time_ = 0.0f, rate_ = 60.0f;
     struct Flap { int was = -1, is = -1; float gone = 1.0f; } flaps_[2];   // the clock's hours and minutes

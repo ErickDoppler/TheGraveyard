@@ -8,13 +8,18 @@ using namespace mc;
 using namespace graveyard;
 namespace {
 constexpr Trained kTrained[kSkills] = {{0.80f, 0.25f, 0.0060f, 2.1f, 3.0f, 0.02f, false}, {0.40f, 0.45f, 0.0042f, 2.2f, 4.0f, 0.05f, false}, {0.34f, 0.70f, 0.0030f, 2.4f, 6.0f, 0.08f, false}, {0.28f, 0.90f, 0.0020f, 2.6f, 10.0f, 0.13f, true}};
+constexpr float kGentle[kSkills] = {2.0f, 3.0f, 4.0f, 5.0f};   // G, in a game for headsets
 constexpr float kBullet = 640.0f;
 constexpr Vec3 kUp{0.0f, 1.0f, 0.0f};
 float between(Vec3 a, Vec3 b) { return std::acos(clampf(dot(a, b), -1.0f, 1.0f)); }
 Vec3 unitOf(Vec3 v, Vec3 or_ = {0.0f, 0.0f, -1.0f}) { const float l = length(v); return l > 1e-4f ? v / l : or_; }
 Vec3 across(Vec3 v, Vec3 d) { return v - d * dot(v, d); }
 }
-const Trained& trained(int skill) { return kTrained[std::clamp(skill, 0, static_cast<int>(kSkills) - 1)]; }
+const Trained& trained(int skill, bool lifelike) {
+    static const std::array<Trained, kSkills> gentle = [] { std::array<Trained, kSkills> a; for (std::size_t k = 0; k < a.size(); ++k) a[k] = kTrained[k], a[k].force = kGentle[k], a[k].looks += 0.8f; return a; }();   // (it rolls slowly: it has to look further)
+    const auto k = static_cast<std::size_t>(std::clamp(skill, 0, static_cast<int>(kSkills) - 1));
+    return lifelike ? gentle[k] : kTrained[k];
+}
 
 void Pilot::is(Air& air, int craft, int skill, std::uint64_t seed) {
     air_ = &air, craft_ = craft, shape_ = &air.shape(craft), skill_ = skill, rng_.reseed(seed, 7);
@@ -79,7 +84,7 @@ match::Place Pilot::place() const {
 }
 
 // ---- what it sees ----
-float Pilot::reacts() { return trained(skill_).reacts * (power_ == match::Power::Hawk ? 0.65f : 1.0f) * rng_.bell(0.85f, 1.15f); }
+float Pilot::reacts() { return is_().reacts * (power_ == match::Power::Hawk ? 0.65f : 1.0f) * rng_.bell(0.85f, 1.15f); }
 const Pilot::Look* Pilot::ago(int who, double t) const {
     if (who < 0) return nullptr;
     const Memory& m = seen_[static_cast<std::size_t>(who)];
@@ -158,7 +163,7 @@ void Pilot::watch(double now) {
 }
 bool Pilot::lead(double now, Vec3& to, float& far_) {
     if (!notion_.is) return false;
-    const float old = static_cast<float>(now - notion_.t), k = trained(skill_).foresees;
+    const float old = static_cast<float>(now - notion_.t), k = is_().foresees;
     const Vec3 at = p_.at.f() + p_.own.apply({0.0f, shape_->muzzle[0].y, 0.0f}), own = p_.own.forward() * p_.speed;
     const Vec3 d = notion_.at + notion_.vel * old + notion_.acc * (0.5f * old * old * k) - at, vel = notion_.vel + notion_.acc * (old * k), v = vel - own;
     // |d + v t| = 640 t (of a shell less)
@@ -171,10 +176,10 @@ bool Pilot::lead(double now, Vec3& to, float& far_) {
     return true;
 }
 float Pilot::bends(float speed) const {
-    const float can = 0.95f * clampf(speed / 40.0f, 0.3f, 1.15f) * std::max(damage_.elevator, 0.35f), g = trained(skill_).force;
+    const float can = 0.826f * can_().pitch * clampf(speed / 40.0f, 0.3f, 1.15f) * std::max(damage_.elevator, 0.35f), g = is_().force;
     return g > 0.0f ? std::min(can, (g - 1.0f) * 9.81f / std::max(speed, 10.0f)) : can;
 }
-float Pilot::wide() const { return clampf(std::sqrt(0.95f * clampf(p_.speed / 40.0f, 0.3f, 1.15f) * std::max(damage_.elevator, 0.35f) / bends(p_.speed)), 1.0f, 2.4f); }
+float Pilot::wide() const { return clampf(std::sqrt(0.95f * clampf(p_.speed / 40.0f, 0.3f, 1.15f) * std::max(damage_.elevator, 0.35f) / bends(p_.speed)), 1.0f, lifelike_ ? 3.2f : 2.4f); }
 // Behind the nearest wreck, seen from there.
 bool Pilot::cover(Vec3 from) {
     const Vec3 at = p_.at.f(), f = p_.own.forward();
@@ -198,7 +203,7 @@ bool Pilot::cover(Vec3 from) {
     return found;
 }
 void Pilot::think(double now, const std::vector<Contact>& others, const std::vector<Hanging>& gifts, bool truce) {
-    const Trained& t = trained(skill_);
+    const Trained& t = is_();
     const Vec3 at = p_.at.f(), f = p_.own.forward();
     if (now > gathered_) gathered_ = now + 0.5, air_->around(at, 420.0f * wide(), near_);
     choose(now, others);
@@ -278,7 +283,7 @@ void Pilot::think(double now, const std::vector<Contact>& others, const std::vec
 }
 // The way it wants to go; if something is there, the nearest way that is open.
 Vec3 Pilot::around(Vec3 want, double now, float upTo) {
-    const Trained& t = trained(skill_);
+    const Trained& t = is_();
     if (now >= checked_) {
         checked_ = now + 0.066;
         const Vec3 f = p_.own.forward(), at = p_.at.f();
@@ -325,7 +330,7 @@ void Pilot::step(float dt, double now, const std::vector<Contact>& others, const
     if (over_) { guns(dt, others, false), hornets(dt, others); return; }     // (its last bullets are still in the air)
     if (now > thought_) thought_ = now + 0.066, think(now, others, gifts, truce);
     watch(now);
-    const Trained& t = trained(skill_);
+    const Trained& t = is_();
     const Vec3 at = p_.at.f(), f = p_.own.forward();
     Vec3 want = f, to;
     float speed = 95.0f, far_ = 1e9f, upTo = 1e9f;
@@ -373,7 +378,7 @@ void Pilot::step(float dt, double now, const std::vector<Contact>& others, const
             if (dot(aim, f) > 0.4f) {
                 const Vec3 rate = across(v, line) / std::max(gap, 40.0f);
                 const float ex = std::atan2(dot(aim, p_.own.x), dot(aim, f)), ey = std::atan2(dot(aim, p_.own.y), dot(aim, f));
-                const float wx = ex * 2.4f + dot(rate, p_.own.x) / (1.21f * grip), wy = ey * 1.2f + dot(rate, p_.own.y) / (3.68f * grip * std::max(damage_.elevator, 0.3f));
+                const float wx = ex * 2.4f + dot(rate, p_.own.x) / (2.2f * can_().yaw * grip), wy = ey * 1.2f + dot(rate, p_.own.y) / (3.2f * can_().pitch * grip * std::max(damage_.elevator, 0.3f));
                 want = unitOf(f + p_.own.x * std::tan(clampf(wx, -1.0f, 1.0f)) + p_.own.y * std::tan(clampf(wy, -1.0f, 1.0f)));
             }
             const float past = length(notion_.vel);
@@ -421,7 +426,7 @@ void Pilot::step(float dt, double now, const std::vector<Contact>& others, const
         const Vec3 flat = unitOf(Vec3{f.x, 0.0f, f.z}, {0.0f, 0.0f, 0.0f});
         float most = low;
         for (const float d : {0.4f, 0.9f, 1.4f}) { const Vec3 q = at + flat * (r * d); most = std::max(most, air_->ground(q.x, q.z)); }
-        if (at.y - most < r * (1.0f - std::cos(down)) + p_.speed * std::sin(down) * 0.45f + 14.0f && f.y < 0.12f) {
+        if (at.y - most < r * (1.0f - std::cos(down)) + p_.speed * std::sin(down) * (lifelike_ ? 1.0f : 0.45f) + 14.0f && f.y < 0.12f) {
             const float up = down > 0.1f || at.y - most < 14.0f ? 0.6f : 0.15f;
             const Vec3 x = unitOf(cross(flat, kUp), p_.own.x);
             float best = -1.0f;
@@ -429,7 +434,7 @@ void Pilot::step(float dt, double now, const std::vector<Contact>& others, const
             speed = std::min(speed, t.force > 0.0f ? 70.0f : 100.0f);
         }
     }
-    if (t.force > 0.0f && !near_.empty()) speed = std::min(speed, std::sqrt(230.0f * (t.force - 1.0f) * 9.81f));   // (among the wrecks no faster than it can still get round them)
+    if (t.force > 0.0f && !near_.empty()) speed = std::min(speed, std::sqrt((lifelike_ ? 170.0f : 230.0f) * (t.force - 1.0f) * 9.81f));   // (among the wrecks no faster than it can still get round them)
     if (now < turnedUntil_ && room_ < p_.speed * 1.4f * wide()) speed = std::min(speed, 60.0f);
     // a hand is not a vice
     const float s = clock_ * 1.0f;
@@ -451,7 +456,7 @@ void Pilot::step(float dt, double now, const std::vector<Contact>& others, const
     stick.z *= limbs;
     // a wing shot off pulls it round: one holds against that
     stick.x = clampf(stick.x - 0.9f * (damage_.lever[0] - damage_.lever[1]) * 1.36f / std::max(damage_.ailerons, 0.3f), -1.0f, 1.0f), stick.z = clampf(stick.z - 0.8f * (damage_.lift[0] - damage_.lift[1]) * 1.6f / std::max(damage_.rudder, 0.3f), -1.0f, 1.0f);
-    const Vec3 go = graveyard::flies(p_, damage_, stick, limbs, fast_, alive_, grounded_, fall_, clock_, dt, t.force);
+    const Vec3 go = graveyard::flies(p_, damage_, stick, limbs, fast_, alive_, grounded_, fall_, clock_, dt, t.force, can_());
     touch(dt, go / dt);
     if (!over_) rams(dt, go / dt);
     turnsOver(p_, damage_, engine_, alive_, rng_, dt), steers(p_, dt, stick.x, stick.y, stick.z);

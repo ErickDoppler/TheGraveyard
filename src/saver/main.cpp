@@ -683,7 +683,7 @@ int main(int argc, char** argv) {
     std::vector<std::string> shots;   // (development) one picture after another in one go: "look 90,10,8", "fly x,y,z,yaw,pitch", "camera 3", "hour 1", "wait 60"; apart by ;
     const char *dump = nullptr, *grab = nullptr, *log = nullptr, *jumps = nullptr;
     float loose = 0.8f;
-    bool asGame = true, forced = false, noRouter = false;
+    bool asGame = true, forced = false, noRouter = false, asWorn = false;
     double giftEvery = match::kGiftEvery;
     std::uint64_t landIs = 0;
     std::string kept, page0;
@@ -731,6 +731,7 @@ int main(int argc, char** argv) {
         else if (!std::strcmp(a, "--tone")) given.push_back({"tone", next()});
         else if (!std::strcmp(a, "--craft")) given.push_back({"craft", next()});
         else if (!std::strcmp(a, "--no-router")) noRouter = true;
+        else if (!std::strcmp(a, "--as-worn")) asWorn = true;   // (development, and only where nobody can see it: as if a headset was worn)
         else if (!std::strcmp(a, "--land")) landIs = std::strtoull(next(), nullptr, 10);   // (development)
         else if (!std::strcmp(a, "--gifts")) giftEvery = std::max(std::atof(next()), 0.1);   // (development: seconds from one to the next)
         else if (!std::strcmp(a, "--settings")) kept = next();
@@ -738,7 +739,7 @@ int main(int argc, char** argv) {
     asGame = forced || !(dump || jumps || grab || patrol != 0.0f || held >= 0 || film || flying || looking || into > 0.0 || frames > 0);
     if (asGame && kept.empty()) if (char* dir = SDL_GetPrefPath(nullptr, "TheGraveyard")) kept = std::string(dir) + "settings.txt", SDL_free(dir);
     game::Game game;
-    game.file = kept, game.noRouter = noRouter, game.giftEvery = giftEvery, game.landIs = landIs;
+    game.file = kept, game.noRouter = noRouter, game.giftEvery = giftEvery, game.landIs = landIs, game.asWorn = asWorn && hidden;
     if (asGame) {
         game.set.load(kept);
         for (const auto& [k, v] : given) {
@@ -916,7 +917,8 @@ int main(int argc, char** argv) {
     while (running) {
         // The headset's frame comes first: it waits for the headset, and says where the head will be.
         if (vr::running() && vr::ended()) vr::shutdown();
-        if (lookFor && !putAway && !vr::running() && SDL_GetTicksNS() - lastLook > 15000000000ull) {
+        const bool wanted_ = asGame && !hidden && !noHeadset && game.wants();   // (it was taken off in a game for headsets)
+        if (((lookFor && !putAway && (!asGame || game.looks())) || wanted_) && !vr::running() && SDL_GetTicksNS() - lastLook > 15000000000ull) {
             lastLook = SDL_GetTicksNS();
             if (vr::init(kName)) board = false, turned = 0.0f;
         }
@@ -1012,7 +1014,7 @@ int main(int argc, char** argv) {
                     else if (c == SDL_SCANCODE_B) comfort = !comfort;
                     else if (c == SDL_SCANCODE_V) {
                         if (note > 0.0f) note = 0.0f;
-                        else toHeadset(!vr::running()), putAway = !vr::running();
+                        else if (vr::running() || !asGame || game.mayWear()) toHeadset(!vr::running()), putAway = !vr::running();
                     }
                     else if ((c >= SDL_SCANCODE_1 && c <= SDL_SCANCODE_0) || (c >= SDL_SCANCODE_KP_1 && c <= SDL_SCANCODE_KP_0)) {
                         world.choose((static_cast<int>(c) - static_cast<int>(c >= SDL_SCANCODE_KP_1 ? SDL_SCANCODE_KP_1 : SDL_SCANCODE_1) + 1) % 10), zoom = 1.0f, stir = 0.0f;

@@ -117,6 +117,7 @@ struct Rules {
     int slowest = 0;                               // milliseconds there and back: whoever is worse for a while is sent away; 0: anybody
     int idle = 0;                                  // seconds without doing anything, the same
     bool talk = true, flood = true;                // people may write to each other; whoever writes too much is muted for a minute
+    bool headsets = false;                         // a game for those who wear one, and for nobody else; without: for nobody who does
     bool gifts = true, mysteries = true;           // the first set, the second
     std::string bans, log;                         // files: who may not come and who has been sent away how often; what has happened. Empty: nowhere
     std::function<mc::Vec3(mc::Vec3)> open;        // the open air nearest to there, if anybody can say: then nobody can take what he is not beside
@@ -151,7 +152,7 @@ public:
     void ban(const match::Ban& b) { ask({Order::BanThis, 0, 0, 0, {}, b}); }                       // somebody who is not here
     void lift(const match::Ban& b) { ask({Order::Lift, 0, 0, 0, {}, b}); }
     void say(const std::string& s) { ask({Order::Say, 0, 0, 0, s, {}}); }
-    void rules(const Rules& r) { const std::lock_guard hold(desk_); newRules_ = r, rulesNew_ = true; }   // while it runs: all but the port, the seed, the hour and the files
+    void rules(const Rules& r) { const std::lock_guard hold(desk_); newRules_ = r, rulesNew_ = true; }   // while it runs: all but the port, whether it is for headsets, the seed, the hour and the files
     void anew() { ask({Order::Anew, 0, 0, 0, {}, {}}); }                                           // the match from the beginning
     int people() const { return people_; }
 private:
@@ -266,7 +267,7 @@ struct Told {                                      // what has come, in its orde
 class Client {
 public:
     enum class Is { Off, Joining, In, Failed };
-    void join(const net::Address& server, const std::string& name, std::uint8_t craft, std::uint8_t tone, const std::string& password, bool lobby = false);   // lobby: not into the air at once, but when ready() is said
+    void join(const net::Address& server, const std::string& name, std::uint8_t craft, std::uint8_t tone, const std::string& password, bool lobby = false, bool headset = false);   // headset: one is worn; lobby: not into the air at once, but when ready() is said
     void as(const net::Identity& who) { who_ = &who; }   // (tried only: another computer)
     std::string says = version();                  // (the same: another version)
     void leave();
@@ -277,6 +278,7 @@ public:
     std::uint64_t own() const { return own_; }     // the number it comes with
     std::uint64_t seed() const { return seed_; }
     int killsToWin() const { return kills_; }
+    bool headsets() const { return headsets_; }    // the game is for those who wear one
     double serverTime(double now) const { return now + ahead_; }
     const std::vector<Player>& players() const { return players_; }
     float trip() const { return talk_.trip(); }
@@ -315,7 +317,7 @@ private:
     std::uint8_t craft_ = 0, tone_ = 0, me_ = kNobody, winner_ = kNobody;
     std::uint64_t seed_ = 0, own_ = 0;
     net::Hash number_{};
-    bool numbered_ = false, placed_ = false, lobby_ = false, old_ = false;
+    bool numbered_ = false, placed_ = false, lobby_ = false, old_ = false, headset_ = false, headsets_ = false;
     const net::Identity* who_ = nullptr;
     std::string serverName_, greeting_;
     double probed_ = -1.0;

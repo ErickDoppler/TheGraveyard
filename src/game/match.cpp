@@ -92,7 +92,7 @@ bool Server::start(const Rules& rules, std::string* why) {
     { const std::lock_guard hold(oursLock_); ours_.clear(); }
     { const std::lock_guard hold(desk_); orders_.clear(), seats_.clear(), lines_.clear(), rulesNew_ = false; }
     host_ = 0, people_ = 0, deskAt_ = 0.0, second_ = false, said_.clear(), muted_.clear(), tries_.clear(), loadBans();
-    note(Line::Event, "The server runs, version " + std::string(version()) + ", port " + std::to_string(rules_.port));
+    note(Line::Event, "The server runs, version " + std::string(version()) + ", port " + std::to_string(rules_.port) + (rules_.headsets ? ", for VR players only" : ""));
     now_ = clockNow(), places_ = scores_ = now_, over_ = 0.0, round_ = 0, gifts_.clear(), flocks_.clear(), flocksAt_ = now_, giftNext_ = 1, giftAt_ = now_ + rules_.giftEvery, forward_ = 0, hour_ = std::fmod(std::max(rules_.hour, 0.0f), 24.0f), hourAt_ = now_ + rules_.hourStays;
     on_ = true, thread_ = std::thread([this] { run(); });
     return true;
@@ -254,7 +254,8 @@ const match::Ban* Server::barred(const std::string& ip, const std::string& id, c
 }
 void Server::hello(const net::Address& from, Reader& r) {
     const std::string theirs = cut(r.text(16), 16), asked = clean(r.text(kNameMost));
-    const auto craft = r.get<std::uint8_t>(), tone = r.get<std::uint8_t>(), lobby = r.get<std::uint8_t>();
+    const auto craft = r.get<std::uint8_t>(), tone = r.get<std::uint8_t>(), how = r.get<std::uint8_t>();
+    const bool lobby = how & 1, headset = (how & 2) != 0;
     const auto own = r.get<std::uint64_t>();
     net::Hash number_{}, answer{};
     net::Key key{};
@@ -282,6 +283,10 @@ void Server::hello(const net::Address& from, Reader& r) {
     { const std::lock_guard hold(oursLock_); bot = std::find(ours_.begin(), ours_.end(), own) != ours_.end(); }
     const auto no = [&](const std::string& why, const std::string& said) { refuse(from, why), note(Line::Event, asked + " (" + ip + ") was not let in: " + said); };
     if (!bot && !host && !mayTry(from)) { refuse(from, "Too many tries. Wait a little"); return; }
+    if (!bot && headset != rules_.headsets) {          // (with a mouse one turns and aims so much quicker that the two have to play apart)
+        if (headset) no("This game is for mouse and keyboard. Take the headset off to join it, or join a game for headsets", "wears a headset"); else no("This game is for players with VR headsets only. Put yours on and join again", "wears no headset");
+        return;
+    }
     if (!net::same(answer, net::keyed(rules_.password, proof(number_, own)))) { no("The password is not right", "wrong password"); return; }
     if (!bot && !net::signedBy(key, joining(number_, own, theirs), signature)) { no("Your game could not show who it is", "its signature is not right"); return; }
     const std::string id = bot ? std::string() : net::textOf(net::idOf(key));
@@ -313,7 +318,7 @@ void Server::hello(const net::Address& from, Reader& r) {
         o.own = own, o.bot = bot, o.host = host, o.id = id, o.asked = asked, o.came = o.busy = now_, o.road = 18.0f + 70.0f * unit() * unit(), hi(o);
         o.muted = !bot && std::find(muted_.begin(), muted_.end(), id) != muted_.end();
         Writer w;
-        w.put(o.is.id), w.put(rules_.seed), w.put(static_cast<std::uint16_t>(rules_.kills)), w.put(now_), w.text(cut(rules_.name, 40), 40), w.text(cut(rules_.greeting, kLineMost), kLineMost), o.talk.sure(kWelcome, w.to);
+        w.put(o.is.id), w.put(rules_.seed), w.put(static_cast<std::uint16_t>(rules_.kills)), w.put(static_cast<std::uint8_t>(rules_.headsets)), w.put(now_), w.text(cut(rules_.name, 40), 40), w.text(cut(rules_.greeting, kLineMost), kLineMost), o.talk.sure(kWelcome, w.to);
         for (const One& e : ones_) if (&e != &o && e.is.in && e.is.alive && !e.state.empty()) { Writer s; s.put(e.is.id), s.raw(e.state.data(), e.state.size()), o.talk.sure(kState, s.to); }
         o.talk.sure(kHour, said(0.0f));
         for (const Hanging& g : gifts_) { Hanging still = g; still.rise = 0.0f, o.talk.sure(kGift, said(still)); }
@@ -418,7 +423,7 @@ void Server::desk() {
         if (rulesNew_) {
             rulesNew_ = false;
             Rules r = newRules_;
-            r.port = rules_.port, r.seed = rules_.seed, r.hour = rules_.hour, r.bans = rules_.bans, r.log = rules_.log, r.open = rules_.open, r.kills = std::clamp(r.kills, 1, 999), r.most = std::clamp(r.most, 1, kPlayers);
+            r.port = rules_.port, r.headsets = rules_.headsets, r.seed = rules_.seed, r.hour = rules_.hour, r.bans = rules_.bans, r.log = rules_.log, r.open = rules_.open, r.kills = std::clamp(r.kills, 1, 999), r.most = std::clamp(r.most, 1, kPlayers);
             if (rules_.hourStays <= 0.0 && r.hourStays > 0.0) hourAt_ = now_ + r.hourStays;
             rules_ = std::move(r);
         }
@@ -725,10 +730,10 @@ void Server::run() {
 
 // ==== a client ====
 void Client::fail(const std::string& why) { why_ = why, is_ = Is::Failed, socket_.close(); }
-void Client::join(const net::Address& server, const std::string& name, std::uint8_t craft, std::uint8_t tone, const std::string& password, bool lobby) {
+void Client::join(const net::Address& server, const std::string& name, std::uint8_t craft, std::uint8_t tone, const std::string& password, bool lobby, bool headset) {
     leave();
     if (!who_) who_ = &net::thisComputer();
-    lobby_ = lobby, old_ = false, probed_ = -1.0, serverName_.clear(), greeting_.clear();
+    lobby_ = lobby, headset_ = headset, headsets_ = false, old_ = false, probed_ = -1.0, serverName_.clear(), greeting_.clear();
     told.clear(), players_.assign(kPlayers, {}), tracks_.assign(kPlayers, {});
     server_ = server, name_ = clean(name), craft_ = craft, tone_ = tone, password_ = password, numbered_ = placed_ = false, me_ = winner_ = kNobody, began_ = asked_ = -1.0, why_.clear();
     net::random(&own_, sizeof own_), talk_.reset(0), number_ = {};
@@ -742,7 +747,7 @@ void Client::leave() {
 void Client::hello(double now) {
     asked_ = now;
     Writer w;
-    w.put(net::kMagic), w.put(std::uint32_t{0}), w.put(static_cast<std::uint8_t>(kJoin)), w.text(says, 16), w.text(name_, kNameMost), w.put(craft_), w.put(tone_), w.put(static_cast<std::uint8_t>(lobby_)), w.put(own_);
+    w.put(net::kMagic), w.put(std::uint32_t{0}), w.put(static_cast<std::uint8_t>(kJoin)), w.text(says, 16), w.text(name_, kNameMost), w.put(craft_), w.put(tone_), w.put(static_cast<std::uint8_t>((lobby_ ? 1 : 0) | (headset_ ? 2 : 0))), w.put(own_);
     const net::Hash answer = net::keyed(password_, proof(number_, own_));
     const net::Signature signature = numbered_ ? net::signs(who_->seed, joining(number_, own_, says)) : net::Signature{};
     w.raw(number_.data(), 32), w.raw(answer.data(), 32), w.raw(who_->key.data(), 32), w.raw(signature.data(), 64), w.to.resize(std::max<std::size_t>(w.to.size(), 260));
@@ -800,9 +805,9 @@ void Client::tick(double now) {
             t.kind = m.kind;
             switch (m.kind) {
                 case kWelcome: {
-                    const auto id = r.get<std::uint8_t>(); const auto seed = r.get<std::uint64_t>(); const auto kills = r.get<std::uint16_t>(); const auto time = r.get<double>();
+                    const auto id = r.get<std::uint8_t>(); const auto seed = r.get<std::uint64_t>(); const auto kills = r.get<std::uint16_t>(); const bool worn = r.get<std::uint8_t>() != 0; const auto time = r.get<double>();
                     const std::string name = r.text(40), greeting = r.text(kLineMost);
-                    if (r.good && id < kPlayers) serverName_ = name, greeting_ = greeting, me_ = id, seed_ = seed, kills_ = kills, ahead_ = time - now, is_ = Is::In;
+                    if (r.good && id < kPlayers) serverName_ = name, greeting_ = greeting, me_ = id, seed_ = seed, kills_ = kills, headsets_ = worn, ahead_ = time - now, is_ = Is::In;
                     break;
                 }
                 case kRoster: {

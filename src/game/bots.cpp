@@ -39,9 +39,9 @@ struct Bots::Bot {
 
 Bots::Bots() = default;
 Bots::~Bots() { close(); }
-void Bots::open(Air& air, match::Server& server, std::uint16_t port, const std::string& password, int skill) {
+void Bots::open(Air& air, match::Server& server, std::uint16_t port, const std::string& password, int skill, bool lifelike) {
     close();
-    air_ = &air, server_ = &server, password_ = password, skill_ = skill, opened_.clear(), laid_.clear(), flights_.clear();
+    air_ = &air, server_ = &server, password_ = password, skill_ = skill, lifelike_ = lifelike, opened_.clear(), laid_.clear(), flights_.clear();
     net::resolve("127.0.0.1", port, to_);
     std::uint64_t seed;
     net::random(&seed, sizeof seed), rng_.reseed(seed);
@@ -72,6 +72,7 @@ std::string Bots::add() {
         if (least > apart) apart = least, b->tone = tone;
     }
     b->pilot.is(*air_, b->craft, skill_, (static_cast<std::uint64_t>(rng_.next()) << 32) | rng_.next());
+    b->pilot.lifelike(lifelike_);
     b->client.join(to_, b->name, static_cast<std::uint8_t>(b->craft), static_cast<std::uint8_t>(b->tone), password_), server_->ours(b->client.own());
     const std::string name = b->name;
     all_.push_back(std::move(b)), many_ = static_cast<int>(all_.size());
@@ -88,7 +89,7 @@ std::vector<Vec3> Bots::where() const { const std::lock_guard hold(whereLock_); 
 std::string Bots::log() const {
     static const char* const does[] = {"roams", "chases", "shoots", "breaks off", "evades", "hides", "fetches"};
     const std::lock_guard hold(lock_);
-    std::string s = std::to_string(all_.size()) + " computer pilots, " + kSkillNames[std::clamp(skill_.load(), 0, kSkills - 1)] + ", " + std::to_string(static_cast<int>(load_ * 1000.0f)) + " parts of 1000 of a core, " + std::to_string(bagged_) + " birds, the nearest " + std::to_string(static_cast<int>(nearest_)) + " m away, " + std::to_string(quips_) + " lines said";
+    std::string s = std::to_string(all_.size()) + " computer pilots, " + kSkillNames[std::clamp(skill_.load(), 0, kSkills - 1)] + (lifelike_ ? " (" + std::to_string(static_cast<int>(trained(skill_, true).force)) + " G)" : "") + ", " + std::to_string(static_cast<int>(load_ * 1000.0f)) + " parts of 1000 of a core, " + std::to_string(bagged_) + " birds, the nearest " + std::to_string(static_cast<int>(nearest_)) + " m away, " + std::to_string(quips_) + " lines said";
     for (const auto& b : all_) { const Vec3 at = b->pilot.plane().at.f(); s += "; " + b->name + " " + (b->lost ? std::string("lost to ") + b->pilot.lostTo : does[static_cast<int>(b->pilot.does())]) + " at " + std::to_string(static_cast<int>(at.x)) + "," + std::to_string(static_cast<int>(at.y)) + "," + std::to_string(static_cast<int>(at.z)); }
     return s;
 }

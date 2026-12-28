@@ -25,7 +25,7 @@ struct Trained {
     float heeds;                                        // how soon it is aware of somebody shooting from where it does not look: chance in each fifteenth of a second
     bool hides;                                         // puts a wreck between itself and who shoots at it
 };
-const Trained& trained(int skill);
+const Trained& trained(int skill, bool lifelike = false);   // lifelike: in a game for headsets, where nobody pulls much
 
 // How it shoots.
 enum class Manner : std::uint8_t { Over, Centre, Wild, Patient, Spook, Count };
@@ -48,6 +48,7 @@ public:
     struct Hit { std::uint8_t who, part, cell; bool shell = false; };
     void is(graveyard::Air& air, int craft, int skill, std::uint64_t seed);
     void skill(int k) { skill_ = k; }
+    void lifelike(bool on) { lifelike_ = on; }          // its aeroplane turns like a real one (flight.hpp), as everybody's in a game for headsets
     void manner(Manner m) { manner_ = m; }              // (development)
     void begin(float x, float z);                       // a whole aeroplane, near there
     void step(float dt, double now, const std::vector<Contact>& others, const std::vector<Hanging>& gifts, bool truce);   // others: by their number
@@ -112,6 +113,9 @@ private:
     graveyard::Air* air_ = nullptr;
     const graveyard::biplane::Shape* shape_ = nullptr;
     int craft_ = 0, skill_ = kNormal;
+    bool lifelike_ = false;
+    const Trained& is_() const { return trained(skill_, lifelike_); }
+    const graveyard::Able& can_() const { return lifelike_ ? graveyard::kLifelike : graveyard::kLively; }
     Manner manner_ = Manner::Centre;
     mc::Rng rng_{1};
     graveyard::Plane p_;

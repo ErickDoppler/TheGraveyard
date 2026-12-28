@@ -72,7 +72,7 @@ std::wstring longFor(double seconds) {
 struct Settings {
     std::string name = "The Graveyard", greeting, password;
     int port = match::kPort, kills = 20, most = match::kPlayers, bots = 4, skill = game::kNormal;
-    bool room = true, router = true, moves = true, talk = true, flood = true, gifts = true, mysteries = true, quips = true, start = false;
+    bool room = true, router = true, moves = true, talk = true, flood = true, gifts = true, mysteries = true, quips = true, start = false, headsets = false;
     int hour = 8, between = 30, perComputer = 0, kicks = 10, slowest = 0, idle = 0;
 };
 struct Row {                                       // a line of the settings page
@@ -89,6 +89,7 @@ Row rows[] = {
     {"name", L"Server's name", Row::Text, &set.name, 0, 24, L""},
     {"greeting", L"What everybody is told who comes", Row::Text, &set.greeting, 0, 120, L""},
     {"password", L"Password", Row::Secret, &set.password, 0, 48, L"empty: open to all"},
+    {"vr", L"VR players only (at the next start)", Row::Tick, &set.headsets, 0, 1, L""},
     {"port", L"Port (UDP)", Row::Number, &set.port, 1024, 65535, L"counts at the next start"},
     {"router", L"Ask the router to open the port", Row::Tick, &set.router, 0, 1, L""},
     {"start", L"Start the server with the program", Row::Tick, &set.start, 0, 1, L""},
@@ -147,12 +148,14 @@ std::filesystem::path file, bansFile, logFile;
 bool noRouter = false, wanted = false;             // wanted: as soon as the graveyard stands
 double startedAt = 0.0, botsAt = 0.0;
 int portNow = 0;
+bool headsetsNow = false;                          // the same: whom it runs for
 std::string passwordNow;                           // (the pilots come with it like anybody else)
 
 match::Rules rulesOf() {
     match::Rules r;
     r.seed = land;
     r.password = set.password, r.port = static_cast<std::uint16_t>(set.port), r.kills = set.kills, r.giftEvery = set.between, r.hour = static_cast<float>(set.hour), r.hourStays = set.moves ? 60.0 : 0.0;
+    r.headsets = set.headsets;
     r.name = set.name, r.greeting = set.greeting, r.most = set.most, r.perComputer = set.perComputer, r.kicksToBan = set.kicks, r.slowest = set.slowest, r.idle = set.idle * 60;
     r.talk = set.talk, r.flood = set.flood, r.gifts = set.gifts, r.mysteries = set.mysteries;
     r.bans = narrow(bansFile.wstring()), r.log = narrow(logFile.wstring());
@@ -233,9 +236,9 @@ void begin() {
     wanted = false;
     std::string why;
     if (!server.start(rulesOf(), &why)) { ask(wide(why) + L".\nPerhaps another server runs on this port: another one can be set under Settings.", MB_ICONWARNING | MB_OK); return; }
-    startedAt = clockNow(), lineSeen = 0, portNow = set.port, passwordNow = set.password;
+    startedAt = clockNow(), lineSeen = 0, portNow = set.port, headsetsNow = set.headsets, passwordNow = set.password;
     SetWindowTextW(book, L"");
-    bots.open(world->air(), server, static_cast<std::uint16_t>(set.port), set.password, set.skill), bots.talks(set.quips), botsAt = 0.0;
+    bots.open(world->air(), server, static_cast<std::uint16_t>(set.port), set.password, set.skill, set.headsets), bots.talks(set.quips), botsAt = 0.0;
     if (set.router && !noRouter) router.open(static_cast<std::uint16_t>(set.port));
 }
 void end() { wanted = false, bots.close(), router.close(), server.stop(); }
@@ -343,7 +346,7 @@ void refresh() {
     std::wstring s, a;
     if (!built) s = L"The graveyard is laid out: " + std::to_wstring(static_cast<int>(world->ready() * 100.0f)) + L" %";
     else if (!on) s = L"Stopped";
-    else s = std::to_wstring(people) + (people == 1 ? L" person, " : L" people, ") + std::to_wstring(bots.many()) + L" computer pilots      up " + longFor(now - startedAt);
+    else s = (headsetsNow ? L"VR players only:  " : L"") + std::to_wstring(people) + (people == 1 ? L" person, " : L" people, ") + std::to_wstring(bots.many()) + L" computer pilots      up " + longFor(now - startedAt);
     if (on) {
         a = L"Players join:";
         for (const std::string& o : net::ownAddresses()) a += L"  " + wide(o) + L":" + std::to_wstring(portNow);
@@ -364,9 +367,9 @@ void apply() {
     if (server.running()) {
         match::Rules r = rulesOf();
         server.rules(r), bots.skill(set.skill), bots.talks(set.quips);
-        if (set.password != passwordNow) { passwordNow = set.password; bots.open(world->air(), server, static_cast<std::uint16_t>(portNow), set.password, set.skill); }   // (they come anew, with the new one)
+        if (set.password != passwordNow) { passwordNow = set.password; bots.open(world->air(), server, static_cast<std::uint16_t>(portNow), set.password, set.skill, headsetsNow); }   // (they come anew, with the new one)
     }
-    rulesNote = !kept ? L"They could not be written beside the program" : server.running() ? (set.port != portNow ? L"Kept, and in use. The port counts at the next start" : L"Kept, and in use at once") : L"Kept";
+    rulesNote = !kept ? L"They could not be written beside the program" : server.running() ? (set.headsets != headsetsNow ? L"Kept, and in use. \"VR players only\" counts when the server is stopped and started" : set.port != portNow ? L"Kept, and in use. The port counts at the next start" : L"Kept, and in use at once") : L"Kept";
     SetWindowTextW(note_, rulesNote.c_str());
 }
 void sends() {
