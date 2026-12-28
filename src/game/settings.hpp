@@ -23,6 +23,7 @@ struct Settings {
     bool quips = true;             // the computer's pilots say something
     // graphics
     int detail = 1;                // 0 quick, 1 fine, 2 finest
+    int picture = -1;              // 0 full, 1 light, 2 lightest; -1 not yet chosen: by the graphics chip
     // video
     bool full = true, sync = true, rate = false;
     int view = 48;                 // degrees, up and down

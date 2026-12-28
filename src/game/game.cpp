@@ -88,7 +88,7 @@ void Game::take() {
         const match::Told& t = client_.told.front();
         switch (t.kind) {
             case match::kStart:
-                world_->craft(set.craft), world_->tone(set.tone), world_->begin(t.at.x, t.at.z), board_ = false, lostAt_ = -1.0, stateAt_ = 0.0, tab_ = false;
+                world_->craft(set.craft), world_->tone(set.tone), world_->begin(t.at.x, t.at.z, t.toward ? &t.to : nullptr), board_ = false, lostAt_ = -1.0, stateAt_ = 0.0, tab_ = false;
                 if (page_ == Page::Host || page_ == Page::Join || page_ == Page::Lobby) go(Page::Flight), cameIn_ = now_;
                 break;
             case match::kHit: world_->struckBy(t.part, static_cast<int>(t.at.x), t.by, t.at.y > 0.0f), logMessage("match: hit by %s, part %d, cell %d; %s", name(t.by).c_str(), t.part, static_cast<int>(t.at.x), world_->condition().c_str()); break;
@@ -764,6 +764,8 @@ void Game::options() {
         case 2:
             one(row(), "Detail of the wrecks", set.detail, {"QUICK", "FINE", "FINEST"});
             say("Finest draws every wreck exactly. Quick is for older graphics cards.");
+            one(row(), "Picture", set.picture, {"FULL", "LIGHT", "LIGHTEST"});
+            say("Light and lightest draw the world smaller, with mist 10 km off, for the graphics chips of laptops. Words stay sharp. A headset always has the full picture.");
             break;
         case 3:
             yes(row(), "Picture", set.full, "FULL SCREEN", "WINDOW"), yes(row(), "Wait for the screen", set.sync), number(row(), "Field of view", set.view, 40, 80, 1, "\xC2\xB0"), yes(row(), "Show pictures a second", set.rate);

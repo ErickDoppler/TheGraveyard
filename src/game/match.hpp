@@ -21,7 +21,6 @@ inline constexpr int kPlayers = 32;
 inline constexpr std::uint16_t kPort = 27960;
 inline constexpr std::uint8_t kNobody = 255;
 inline constexpr float kTick = 0.05f;              // so often everybody's place goes round
-inline constexpr float kSpread = 20000.0f;         // nobody starts further from the others
 inline constexpr std::size_t kNameMost = 24, kLineMost = 160;   // bytes: of a name, of what somebody says
 const char* version();                             // this program's: server and client have to be of the same
 
@@ -204,6 +203,7 @@ private:
         int many = 0, shells = 0, stings = 0;
         mc::Vec3 mark{0.0f, 0.0f, 0.0f};           // where it was at `markAt`: how fast it really is
         double markAt = 0.0;
+        double foughtAt = -99.0;                   // when it last fired, hit or was hit
     };
     void run();
     void hear(const net::Address& from, const std::uint8_t* p, std::size_t n);
@@ -259,6 +259,8 @@ struct Told {                                      // what has come, in its orde
     int part = 0;                                  // (of a gift: which it is; of a flock too: `at` has how many are left and were, `who` whom they are after, `by` who has killed one)
     Gift gift = Gift::Health;
     mc::Vec3 at{0.0f, 0.0f, 0.0f};
+    mc::Vec3 to{0.0f, 0.0f, 0.0f};                 // (of a start near others: where the fight is, if `toward`)
+    bool toward = false;
     net::Bytes state;
     float rise = 0.0f;                             // (of a gift: it comes up from so far below)
     // (of a line of a computer pilot's: `who` says it, to `by`; `part` the occasion, at.x which line, at.y the aeroplane)

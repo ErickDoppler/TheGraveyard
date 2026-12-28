@@ -702,7 +702,7 @@ struct Yard : graveyard::Air {
     mc::Vec4 ball(int k) override { const Box& b = boxes[static_cast<std::size_t>(k)]; const mc::Vec3 m = (b.lo + b.hi) * 0.5f; return {m.x, m.y, m.z, mc::length(b.hi - b.lo) * 0.5f}; }
     bool plate(mc::Vec3 a, mc::Vec3 b, mc::Vec3* facing) override { for (const Box& x : boxes) if (in(x, b) || in(x, a)) { if (facing) *facing = mc::normalize(a - b); return true; } return false; }
     mc::Vec3 open(mc::Vec3 p) override { p.y = std::max(p.y, 320.0f); return p; }
-    void start(float x, float z, mc::Vec3& at, float& yaw) override { at = {mc::clampf(x, -2500.0f, 2500.0f), 330.0f, mc::clampf(z, -2500.0f, 2500.0f)}, yaw = x + z; }
+    void start(float x, float z, const mc::Vec3*, mc::Vec3& at, float& yaw) override { at = {mc::clampf(x, -2500.0f, 2500.0f), 330.0f, mc::clampf(z, -2500.0f, 2500.0f)}, yaw = x + z; }
     bool birded = false;                                // one every six seconds, right where whoever asks is
     void birds(mc::Vec3 p, float, double t, std::vector<graveyard::Bird>& to) override { if (birded) to.push_back({p, {0.0f, 0.0f, 0.0f}, 2.0f, match::flockOf(1, 1), static_cast<int>(t / 6.0) % 12}); }
     int flock(std::uint32_t) override { return 12; }

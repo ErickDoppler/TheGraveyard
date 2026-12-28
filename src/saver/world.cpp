@@ -257,6 +257,8 @@ struct Times {
     using Result64Proc = void(APIENTRY*)(GLuint, GLenum, unsigned long long*);
     using GenProc = void(APIENTRY*)(GLsizei, GLuint*);
     bool on = std::getenv("MC_TIMES") != nullptr;
+    Uint64 lastLook = 0;   // (AMD testing) one frame in ten seconds is timed on the card too
+    bool looking = false;
     QueryProc counter = nullptr;
     Result64Proc result = nullptr;
     GenProc gen = nullptr;
@@ -277,6 +279,18 @@ struct Times {
         else q = spare.back(), spare.pop_back();
         counter(q, 0x8E28);
         open.push_back({k, q}), cpuAt.push_back(static_cast<double>(SDL_GetTicksNS()) * 1e-6);
+    }
+    void begin() {
+        if (on || SDL_GetTicksNS() - lastLook < 10000000000ull) return;
+        lastLook = SDL_GetTicksNS(), on = looking = true, parts.clear();
+    }
+    void looked() {
+        if (!looking) return;
+        std::string line;
+        double all = 0.0;
+        for (const Part& p : parts) { all += p.gpu; if (p.gpu >= 0.3) { char b[80]; std::snprintf(b, sizeof b, ", %s %.1f", p.name, p.gpu); line += b; } }
+        logMessage("graveyard: one frame on the card, %.1f ms: %s", all, line.empty() ? "" : line.c_str() + 2);
+        on = looking = false, parts.clear();
     }
     void end() {   // (waits for the card: for measuring only)
         if (!on || open.empty()) return;
@@ -686,6 +700,23 @@ struct World::Impl {
         }
         return false;
     }
+    // Open air at the height of the fight: nothing in the way for seven hundred metres ahead, nor a little to either side; else higher up.
+    // (Over the tops of everything it was: some of these stand three kilometres high, and one came back that far above the fight.)
+    template <class Ground> Vec3 clearAt(float x, float z, float yaw, float like, const Ground& ground_) const {
+        const Vec3 ahead = basisFromYawPitch(yaw, 0.0f).forward(), side{ahead.z, 0.0f, -ahead.x};
+        std::vector<int> near_;
+        for (std::size_t k = 0; k < lying.size(); ++k) if (std::hypot(lying[k].mid.x - x, lying[k].mid.z - z) < lying[k].reach + 800.0f) near_.push_back(static_cast<int>(k));
+        float y = std::max(clampf(like, 150.0f, 1500.0f), std::max(ground_(x, z), 0.0f) + 150.0f);
+        for (; y < 3600.0f; y += 60.0f) {
+            bool open = true;
+            for (int k = -1; open && k <= 1; ++k) for (float d = 0.0f; open && d < 700.0f; d += 12.0f) {
+                const Vec3 p = Vec3{x, y, z} + ahead * d + side * (40.0f * static_cast<float>(k));
+                open = p.y > std::max(ground_(p.x, p.z), 0.0f) + 60.0f && !wallOf(p, near_);
+            }
+            if (open) break;
+        }
+        return {x, y, z};
+    }
     // The place for the computer's pilots: nothing in here changes while they fly but the sheets of the land (they have the function itself instead, cell by cell, which is the
     // same), the known plates and the clock.
     struct Flock { bool is = false; Vec3 mid{}; float round = 0.0f, side = 1.0f, hue = 0.0f, turn = 0.0f; int many = 0; std::uint64_t seed = 0; };
@@ -720,7 +751,8 @@ struct World::Impl {
         Vec4 ball(int k) override { const yard::Laid& l = w.lying[static_cast<std::size_t>(k)]; return {l.mid.x, l.mid.y, l.mid.z, l.reach}; }
         bool plate(Vec3 a, Vec3 b, Vec3* facing) override { return w.strikes(known, a, b, nullptr, facing); }
         Vec3 open(Vec3 p) override { return w.inTheOpen(p); }
-        void start(float x, float z, Vec3& at, float& yaw) override {   // (as fresh() has it)
+        void start(float x, float z, const Vec3* toward, Vec3& at, float& yaw) override {   // (as fresh() has it)
+            if (toward) { yaw = headingOf(Vec3{toward->x - x, 0.0f, toward->z - z}); at = w.clearAt(x, z, yaw, toward->y, [&](float a, float b) { return ground(a, b); }); return; }
             float least = 1e18f, along_ = 0.0f;
             const Vec3 from{x, 200.0f, z};
             for (std::size_t k = 0; k < w.way.size(); k += 4) if (const Vec3 d = w.way[k] - from; dot(d, d) < least) least = dot(d, d), along_ = 15.0f * static_cast<float>(k);
@@ -2370,8 +2402,34 @@ struct World::Impl {
     std::uint64_t lookedAt[3] = {}, looks = 0;
     Vec4 middle[3];
     bool reversed = false, twoAtOnce = true, triedBoth = false;
-    // pictures: with four samples a pixel, and what comes of them
-    struct Target { GLuint fbo = 0, colour = 0, depth = 0; int w = 0, h = 0; } many1, many2;
+    // For a weaker graphics chip the world is drawn smaller and stretched over the screen, with fewer samples a pixel and smaller maps of shadow and sky.
+    // They also have mist: all is gone in it 10 km off, and nothing further is drawn.
+    struct Light { float scale; int samples, shadow, sky; float slow, mist; };   // (slow: so much longer the sky takes to be painted again)
+    static constexpr Light kLight[3] = {{1.0f, 4, 4096, 1, 1.0f, 0.0f}, {0.67f, 2, 2048, 2, 2.0f, 10000.0f}, {0.5f, 0, 1024, 2, 4.0f, 10000.0f}};
+    float mist = 0.0f;
+    int lightAsked = 0, lightNow = 0, samples = 4, shadowSize = kShadow, skyW = 3072, skyH = 768;
+    bool weakChip = false;
+    void fit(int level) {
+        const Light& l = kLight[level];
+        if (level != lightNow) logMessage("graveyard: the picture is now %s", level == 0 ? "full" : level == 1 ? "light" : "lightest");
+        lightNow = level, samples = l.samples, mist = l.mist;
+        if (l.shadow != shadowSize) {
+            shadowSize = l.shadow;
+            glActiveTexture(GL_TEXTURE1), glBindTexture(GL_TEXTURE_2D_ARRAY, shadow);
+            glTexImage3D(GL_TEXTURE_2D_ARRAY, 0, GL_DEPTH_COMPONENT32F, shadowSize, shadowSize, 3, 0, GL_DEPTH_COMPONENT, GL_FLOAT, nullptr);
+            glBindTexture(GL_TEXTURE_2D_ARRAY, 0), glActiveTexture(GL_TEXTURE0);
+            for (int k = 0; k < 3; ++k) lookedSun[k] = {}, looked[k] = {};   // (all three looked at again at once)
+        }
+        if (skyW != 3072 / l.sky) {
+            skyW = 3072 / l.sky, skyH = 768 / l.sky;
+            glActiveTexture(GL_TEXTURE6);
+            for (int k = 0; k < 3; ++k) glBindTexture(GL_TEXTURE_2D, skies[k]), glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA16F, skyW, skyH, 0, GL_RGBA, GL_HALF_FLOAT, nullptr);
+            glActiveTexture(GL_TEXTURE0), skyAnew = true;
+        }
+    }
+
+    // pictures: with four samples a pixel (fewer for a weak chip), and what comes of them
+    struct Target { GLuint fbo = 0, colour = 0, depth = 0; int w = 0, h = 0, samples = 0; } many1, many2;
     GLuint done_ = 0, doneTo[2] = {}, layerFrom = 0;
     int doneW = 0, doneH = 0;
     std::size_t bytes = 0;
@@ -2381,11 +2439,15 @@ struct World::Impl {
     GLuint program(const char* what, const char* vert, const char* frag, bool two) {
         const std::string head = std::string("#version 330 core\n") + (two ? "#extension GL_OVR_multiview2 : require\n" : "") + "#define PI 3.14159265\n#define FAR_Z " + (reversed ? "0.0" : "1.0") + "\n#define V " + (two ? "int(gl_ViewID_OVR)" : "0") + "\n";
         const std::string body = std::string(kWreckHoles) + kWreckSkin + glsl::kCommon;
+        trail::mark(what), SDL_PumpEvents();   // (AMD testing: which one, should it be the last; and the window goes on answering between them)
+        logMessage("graveyard: compiling: %s%s", what, two ? ", for both eyes" : "");
+        const Uint64 began = SDL_GetTicksNS();
         const GLuint p = glCreateProgram();
         for (int k = 0; k < 2; ++k) {
             const GLuint s = glCreateShader(k ? GL_FRAGMENT_SHADER : GL_VERTEX_SHADER);
             const std::string text = head + (two && !k ? "layout(num_views = 2) in;\n" : "") + body + (k ? frag : vert);
             const char* t = text.c_str();
+            logMessage("graveyard:   %s shader, %u KB", k ? "fragment" : "vertex", static_cast<unsigned>(text.size() / 1024));
             glShaderSource(s, 1, &t, nullptr);
             glCompileShader(s);
             GLint ok = 0;
@@ -2399,6 +2461,7 @@ struct World::Impl {
             }
             glAttachShader(p, s), glDeleteShader(s);
         }
+        logMessage("graveyard:   linking");
         glLinkProgram(p);
         GLint ok = 0;
         glGetProgramiv(p, GL_LINK_STATUS, &ok);
@@ -2409,6 +2472,7 @@ struct World::Impl {
             glDeleteProgram(p);
             return 0;
         }
+        logMessage("graveyard: compiled: %s in %.1f s", what, static_cast<double>(SDL_GetTicksNS() - began) * 1e-9);
         return p;
     }
     bool make(Programs& p, bool two) {
@@ -2433,6 +2497,7 @@ struct World::Impl {
             if (!has) clipControl = nullptr;
         }
         reversed = clipControl != nullptr;
+        if (const auto* r = reinterpret_cast<const char*>(glGetString(GL_RENDERER))) weakChip = (std::strstr(r, "Intel") && !std::strstr(r, "Arc")) || std::strstr(r, "Radeon(TM) Graphics");   // (chips that share the processor's memory)
         logMessage("graveyard: %s, %s; depth %s", reinterpret_cast<const char*>(glGetString(GL_RENDERER)), reinterpret_cast<const char*>(glGetString(GL_VERSION)), reversed ? "reversed, from 0.1 m" : "ordinary, from 2 m");
         if (!make(one, false)) return false;
         if (!(paint = program("the sky's picture", glsl::kPaintVert, glsl::kPaintFrag, false))) return false;
@@ -2445,6 +2510,7 @@ struct World::Impl {
             glBindFramebuffer(GL_FRAMEBUFFER, skiesTo[k]), glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, skies[k], 0);
         }
         glActiveTexture(GL_TEXTURE0);
+        trail::mark("compiling the last pass"), logMessage("graveyard: compiling: the last pass");
         post = [&] {
             const GLuint p = glCreateProgram();
             for (int k = 0; k < 2; ++k) {
@@ -2460,6 +2526,7 @@ struct World::Impl {
             return p;
         }();
         if (!post) return false;
+        trail::mark("textures and models to the card"), logMessage("graveyard: compiling done; textures and models to the card");
         const int n = square.n;
         glGenTextures(1, &field), glActiveTexture(GL_TEXTURE0), glBindTexture(GL_TEXTURE_2D, field);
         glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
@@ -2592,12 +2659,13 @@ struct World::Impl {
         glActiveTexture(GL_TEXTURE0);
         camera = plane.at;
         gl::checkError("start");
+        logMessage("graveyard: all on the card: %.0f MB of models", static_cast<double>(bytes) / 1048576.0);
         return true;
     }
 
     // What is drawn into: four samples a pixel, eight bits a colour (the shaders give what the eye is to see, encoded), depth in floats.
     bool target(Target& t, int w, int h, bool two) {
-        if (t.fbo && t.w == w && t.h == h) return true;
+        if (t.fbo && t.w == w && t.h == h && t.samples == samples) return true;
         if (t.fbo) { glDeleteFramebuffers(1, &t.fbo); if (two) { const GLuint x[2] = {t.colour, t.depth}; glDeleteTextures(2, x); } else { const GLuint x[2] = {t.colour, t.depth}; glDeleteRenderbuffers(2, x); } }
         t = {};
         glGenFramebuffers(1, &t.fbo), glBindFramebuffer(GL_FRAMEBUFFER, t.fbo);
@@ -2606,22 +2674,22 @@ struct World::Impl {
             glActiveTexture(GL_TEXTURE3);
             GLuint x[2];
             glGenTextures(2, x), t.colour = x[0], t.depth = x[1];
-            glBindTexture(kMany, t.colour), image3DMany(kMany, 4, GL_RGBA8, w, h, 2, GL_TRUE);
-            glBindTexture(kMany, t.depth), image3DMany(kMany, 4, GL_DEPTH_COMPONENT32F, w, h, 2, GL_TRUE);
+            glBindTexture(kMany, t.colour), image3DMany(kMany, samples, GL_RGBA8, w, h, 2, GL_TRUE);
+            glBindTexture(kMany, t.depth), image3DMany(kMany, samples, GL_DEPTH_COMPONENT32F, w, h, 2, GL_TRUE);
             glBindTexture(kMany, 0), glActiveTexture(GL_TEXTURE0);
             gl::mc_glFramebufferTextureMultiviewOVR(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, t.colour, 0, 0, 2);
             gl::mc_glFramebufferTextureMultiviewOVR(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, t.depth, 0, 0, 2);
         } else {
             GLuint x[2];
             glGenRenderbuffers(2, x), t.colour = x[0], t.depth = x[1];
-            glBindRenderbuffer(GL_RENDERBUFFER, t.colour), storageMany(GL_RENDERBUFFER, 4, GL_RGBA8, w, h);
-            glBindRenderbuffer(GL_RENDERBUFFER, t.depth), storageMany(GL_RENDERBUFFER, 4, GL_DEPTH_COMPONENT32F, w, h);
+            glBindRenderbuffer(GL_RENDERBUFFER, t.colour), storageMany(GL_RENDERBUFFER, samples, GL_RGBA8, w, h);
+            glBindRenderbuffer(GL_RENDERBUFFER, t.depth), storageMany(GL_RENDERBUFFER, samples, GL_DEPTH_COMPONENT32F, w, h);
             glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_RENDERBUFFER, t.colour), glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, t.depth);
         }
         const GLenum status = glCheckFramebufferStatus(GL_FRAMEBUFFER);
         const bool good = status == GL_FRAMEBUFFER_COMPLETE && glGetError() == GL_NO_ERROR;
-        logMessage("graveyard: pictures %dx%d, four samples, %s: %s", w, h, two ? "both eyes in one pass" : "one at a time", good ? "ready" : "refused");
-        t.w = w, t.h = h;
+        logMessage("graveyard: pictures %dx%d, %d samples, %s: %s", w, h, samples, two ? "both eyes in one pass" : "one at a time", good ? "ready" : "refused");
+        t.w = w, t.h = h, t.samples = samples;
         return good;
     }
     void pictures(int w, int h) {
@@ -2658,9 +2726,9 @@ struct World::Impl {
         glUniformMatrix4fv(glGetUniformLocation(p, "uOwnSun"), 1, GL_FALSE, f.ownSun.m);
         glUniform3fv(glGetUniformLocation(p, "uHead"), 2, reinterpret_cast<const float*>(f.head));
         set(p, "uAnchor", f.anchor), set(p, "uMid", f.mid), set(p, "uOwnAt", plane.at.f()), set(p, "uOwn", 1.0f);
-        set(p, "uTexel", Vec3{kHalves[0], kHalves[1], kHalves[2]} * (2.0f / static_cast<float>(kShadow)));
+        set(p, "uTexel", Vec3{kHalves[0], kHalves[1], kHalves[2]} * (2.0f / static_cast<float>(shadowSize)));
         set(p, "uSun", f.sun), set(p, "uSunColour", f.now.colour), set(p, "uHigh", f.now.high), set(p, "uLow", f.now.low);
-        set(p, "uTime", static_cast<float>(clock)), set(p, "uWaves", 1.0f), set(p, "uNight", f.now.night), set(p, "uOver", f.over), set(p, "uShade", 0.0f);
+        set(p, "uMist", mist), set(p, "uTime", static_cast<float>(clock)), set(p, "uWaves", 1.0f), set(p, "uNight", f.now.night), set(p, "uOver", f.over), set(p, "uShade", 0.0f);
         set(p, "uHawk", hawk), set(p, "uEmber", 0.0f);
         set(p, "uFlat", lerp(1.0f - 0.80f * heavens.grown * (1.0f - heavens.melt), 0.30f, heavens.aurora));
         glUniform1i(glGetUniformLocation(p, "uSkyA"), 6), glUniform1i(glGetUniformLocation(p, "uSkyB"), 7), set(p, "uSkyMix", Vec3{skyPart, skySpan[skyAt], skySpan[(skyAt + 1) % 3]});
@@ -2941,7 +3009,10 @@ struct World::Impl {
     }
 
     void draw(const Eye* eyes, int n, int w, int h, const unsigned* to, float fade, float narrow) {
-        trail::mark("drawing, getting ready");
+        trail::mark("drawing, getting ready"), times.begin();
+        fit(worn || n > 1 ? 0 : lightAsked);   // (a headset always has the full picture)
+        const int outW = w, outH = h;
+        w = std::max(static_cast<int>(static_cast<float>(w) * kLight[lightNow].scale), 16), h = std::max(static_cast<int>(static_cast<float>(h) * kLight[lightNow].scale), 16);
         Frame f;
         f.h = h;
         // ---- the hour ----
@@ -2972,7 +3043,7 @@ struct World::Impl {
         f.over = std::max(mid.y - std::max(groundAt(mid.x, mid.z), 0.0f), 0.0f);
         // Both eyes see by one choice: from between them, a step back, and as wide as the wider of them.
         const float back = n > 1 ? length(eyes[1].head - eyes[0].head) * 0.5f / std::max(std::min(wide, tall), 0.2f) + 0.02f : 0.0f;
-        const Sight sight(mat4Frustum(-wide, wide, -tall, tall, 0.1f, kSight) * mat4View(eyes[0].basis, mid - eyes[0].basis.forward() * back));
+        const Sight sight(mat4Frustum(-wide, wide, -tall, tall, 0.1f, mist > 0.0f ? mist + back : kSight) * mat4View(eyes[0].basis, mid - eyes[0].basis.forward() * back));
         const float least = 0.4f * f.pixel;
         const auto cover = [&](std::vector<Patch>& out, const Sight& by, bool sea, float reach) {
             const float s = kLeaf * static_cast<float>(1 << kLevels);
@@ -3004,7 +3075,7 @@ struct World::Impl {
         ++looks;
         const bool quick = n == 1 && heavens.part < 1.0f && heavens.long_ < 10.0f;   // (two hours in three seconds: with one in three frames each, shadows went by in steps)
         for (const int k : order) {
-            const float r = kHalves[k], stride = r / 6.0f, texel = 2.0f * r / static_cast<float>(kShadow);
+            const float r = kHalves[k], stride = r / 6.0f, texel = 2.0f * r / static_cast<float>(shadowSize);
             Vec3 c = k == 2 ? Vec3{0.0f, 0.0f, -1000.0f} : Vec3{mid.x, 0.0f, mid.z} + Vec3{ahead.x, 0.0f, ahead.z} * (r * 0.5f);
             middle[k] = {c.x, c.y, c.z, r * 0.84f};
             c = {std::floor(c.x / stride + 0.5f) * stride, 0.0f, std::floor(c.z / stride + 0.5f) * stride};
@@ -3023,12 +3094,14 @@ struct World::Impl {
             const Sight sees(fromSun[k]);
             glBindFramebuffer(GL_FRAMEBUFFER, shadowTo);
             glFramebufferTextureLayer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, shadow, 0, k);
-            glViewport(0, 0, kShadow, kShadow), glClear(GL_DEPTH_BUFFER_BIT);
+            glViewport(0, 0, shadowSize, shadowSize), glClear(GL_DEPTH_BUFFER_BIT);
             const auto sunward = [&](GLuint p) { common(f, p), set(p, "uShade", 1.0f), set(p, "uOnlySure", 0.0f), glUniformMatrix4fv(glGetUniformLocation(p, "uShadowProj"), 1, GL_FALSE, fromSun[k].m); };
-            sunward(one.shade), set(one.shade, "uSee", -texel), ships(one.shade, sees, mid, f.pixel, texel, 0.0f);
-            std::vector<Patch> p;
-            cover(p, sees, false, 60000.0f);
-            sunward(one.landShade), spread(p);
+            if (k < 2 || mist <= 0.0f) {   // (in the mist there is nothing to be seen of the furthest shadows: the map is left empty)
+                sunward(one.shade), set(one.shade, "uSee", -texel), ships(one.shade, sees, mid, f.pixel, texel, 0.0f);
+                std::vector<Patch> p;
+                cover(p, sees, false, 60000.0f);
+                sunward(one.landShade), spread(p);
+            }
             if (!other && !quick) break;   // (when the sun has gone behind the haze all three are looked at at once, and nothing of it shows)
         }
         glDisable(GL_CLIP_DISTANCE0), glDisable(GL_CLIP_DISTANCE0 + 1);
@@ -3079,13 +3152,13 @@ struct World::Impl {
         glUniform1i(glGetUniformLocation(post, "uPicture"), 3), set(post, "uFade", fade), set(post, "uNarrow", narrow);
         { const Vec4 m = murk(f.mid, f.sun, f.now.colour, f.now.low, f.now.high), t = stingNow(); glUniform4f(glGetUniformLocation(post, "uMurk"), m.x, m.y, m.z, m.w), glUniform4f(glGetUniformLocation(post, "uSting"), t.x, t.y, t.z, t.w), set(post, "uVeil", stingVeil()); }
         for (int k = 0; k < n; ++k) {
-            glBindFramebuffer(GL_FRAMEBUFFER, to[k]), glViewport(0, 0, w, h);
+            glBindFramebuffer(GL_FRAMEBUFFER, to[k]), glViewport(0, 0, outW, outH);
             set(post, "uLayer", static_cast<float>(k)), glUniform2f(glGetUniformLocation(post, "uMiddle"), -eyes[k].left / (eyes[k].right - eyes[k].left), -eyes[k].down / (eyes[k].up - eyes[k].down));
             glDrawArrays(GL_TRIANGLES, 0, 3);
         }
         glActiveTexture(GL_TEXTURE0);
         glEnable(GL_DEPTH_TEST);
-        times.end();
+        times.end(), times.looked();
     }
 
     // ---- the picture of the sky: one is shown going over into the next, while a third is made, some strips of it in every frame ----
@@ -3105,13 +3178,13 @@ struct World::Impl {
         }
         upTo = std::min(upTo, kStrips);
         if (upTo <= strips) return;
-        glBindFramebuffer(GL_FRAMEBUFFER, skiesTo[k]), glViewport(0, 0, kSkyW, kSkyH);
-        glDisable(GL_DEPTH_TEST), glDisable(GL_BLEND), glEnable(GL_SCISSOR_TEST), glScissor(kSkyW / kStrips * strips, 0, kSkyW / kStrips * (upTo - strips), kSkyH);
+        glBindFramebuffer(GL_FRAMEBUFFER, skiesTo[k]), glViewport(0, 0, skyW, skyH);
+        glDisable(GL_DEPTH_TEST), glDisable(GL_BLEND), glEnable(GL_SCISSOR_TEST), glScissor(skyW / kStrips * strips, 0, skyW / kStrips * (upTo - strips), skyH);
         glUseProgram(paint);
         glUniform1i(glGetUniformLocation(paint, "uDice"), 4), glUniform1i(glGetUniformLocation(paint, "uSoftDice"), 5);
         set(paint, "uSun", sitting.now.sun), set(paint, "uSunColour", sitting.now.colour), set(paint, "uHigh", sitting.now.high), set(paint, "uLow", sitting.now.low);
         glUniform1i(glGetUniformLocation(paint, "uSteps"), sitting.quick ? 40 : 88), set(paint, "uSpan", skySpan[k]), set(paint, "uAmount", sitting.towers), set(paint, "uAurora", sitting.aurora), set(paint, "uSkyClock", sitting.runs);
-        glUniform2f(glGetUniformLocation(paint, "uSize"), static_cast<float>(kSkyW), static_cast<float>(kSkyH));
+        glUniform2f(glGetUniformLocation(paint, "uSize"), static_cast<float>(skyW), static_cast<float>(skyH));
         // Where they stand: another morning, others. Far out, one here and one there.
         Rng where(hashCombine(tag("TOWR"), static_cast<std::uint64_t>(sitting.half)));
         Rng melts(hashCombine(tag("MELT"), static_cast<std::uint64_t>(sitting.half)));
@@ -3138,8 +3211,8 @@ struct World::Impl {
             for (int k = 0; k < 3; ++k) strips = 0, strip(kStrips), skyAt = (skyAt + 1) % 3;
             skyAnew = false, strips = 0, skyPart = 0.0f;
         } else if (const double now = clock; now != skyWas) {
-            const float dt = clampf(static_cast<float>(now - skyWas), 0.0f, 0.1f);
-            const float takes = heavens.warp > 0.0f || heavens.part < 1.0f ? 0.45f : heavens.aurora > 0.0f ? (heavens.grown > 0.0f ? 1.20f : 0.60f) : heavens.melt > 0.0f ? 1.20f : 2.0f;
+            const float dt = clampf(static_cast<float>(now - skyWas), 0.0f, 0.02f);   // (a slow card is not to be given more sky a frame for being slow: it is painted over a longer time instead)
+            const float takes = heavens.warp > 0.0f || heavens.part < 1.0f ? 0.45f : heavens.aurora > 0.0f ? (heavens.grown > 0.0f ? 1.20f : 0.60f) : heavens.melt > 0.0f ? 1.20f : 2.0f * kLight[lightNow].slow;
             skyPart += dt / takes;
             strip(static_cast<int>(std::ceil(static_cast<float>(kStrips) * std::min(skyPart, 1.0f))));
             if (skyPart >= 1.0f) skyPart = 0.0f, skyAt = (skyAt + 1) % 3, strips = 0;
@@ -3285,7 +3358,7 @@ void World::play(bool on) {
     for (int k = 0; k < match::kPlayers; ++k) w.rivalStarts(k);
     w.ghosts.clear(), w.pieces.clear(), w.dropped.clear(), w.dead_ = -1, w.shots.clear(), w.struckOthers.clear(), w.hung.clear(), w.wanted.clear(), w.hornets.clear(), w.plumes.clear(), w.gets(match::Power::None, 0.0f, 0), w.stingLeft = w.stingAmount = 0.0f, w.flocksAnew(), w.guard = 0.0f, w.fresh(!on), w.lastState.clear();
 }
-void World::begin(float x, float z) {
+void World::begin(float x, float z, const Vec3* toward) {
     Impl& w = *p_;
     if (w.pilotLost && !w.perished) {                  // the one before flies on by itself
         Impl::Rival o;
@@ -3294,6 +3367,11 @@ void World::begin(float x, float z) {
         w.ghosts.push_back(o);
     }
     w.unwatch(), w.plane.at = spotOf({x, 200.0f, z}), w.fresh(false), w.plane.throttle = 0.8f, w.lastState.clear();
+    if (toward) {                                      // near a fight: there, facing it, and for half a minute only half of what hits counts
+        const float yaw = headingOf(Vec3{toward->x - x, 0.0f, toward->z - z});
+        w.plane.at = spotOf(w.clearAt(x, z, yaw, toward->y, [&](float a, float b) { return w.groundAt(a, b); })), w.plane.yaw = w.aimYaw = w.chaseYaw = yaw, w.plane.own = basisFromYawPitch(yaw, 0.0f), w.health.shield = 30.0f;
+        logMessage("graveyard: back in the air %.0f m from the fight, %.0f m up", static_cast<double>(std::hypot(toward->x - x, toward->z - z)), static_cast<double>(w.plane.at.f().y));
+    }
 }
 Flyer World::me() const {
     const Impl& w = *p_;
@@ -3509,6 +3587,8 @@ void World::jumpTo(double seconds) {
     p_->plane.at = spotOf(p_->on(p_->along)), p_->plane.yaw = headingOf(p_->on(p_->along + 60.0f) - p_->on(p_->along)), p_->chaseYaw = p_->plane.yaw;
 }
 void World::fineness(float loose) { p_->loose = loose; }
+void World::picture(int level) { p_->lightAsked = std::clamp(level, 0, 2); }
+bool World::weakChip() const { return p_->weakChip; }
 void World::onePass(bool on) {
     p_->twoAtOnce = on;
     if (on) logMessage("graveyard: both eyes at once: %s", p_->triedBoth || (p_->triedBoth = p_->make(p_->both, true)) ? "ready" : "not here");

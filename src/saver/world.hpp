@@ -129,6 +129,8 @@ public:
     void jumpTo(double seconds);                                   // (development) so far into the flight
     void fineness(float loose);                                    // (development) how many pixels a simpler form may be off by; 0: nothing is simplified
     void onePass(bool on);                                         // (development) both eyes in one pass, or one after the other
+    void picture(int level);                                       // 0 full, 1 light, 2 lightest: for weaker graphics chips
+    bool weakChip() const;                                         // (after start) the card is one that shares the processor's memory
 
     mc::Vec3 cameraAt() const;
     float cameraYaw() const;           // for the headset's room; in the biplane's camera it goes with it, evenly
@@ -142,7 +144,7 @@ public:
     void company(std::vector<mc::Vec3> at);                        // where those are, once a frame: the wrecks beside them get their plates too
     void lifelike(bool on);                                        // the aeroplane turns no quicker than a real one, and pulls no more G
     void play(bool on);                                            // no autopilot, no new aeroplane by itself; hits count
-    void begin(float x, float z);                                  // a whole one, in the open air near there
+    void begin(float x, float z, const mc::Vec3* toward = nullptr);   // a whole one, in the open air near there; toward: there exactly, facing that, shielded
     Flyer me() const;
     void tone(int k);                                              // the colour of ours
     void craft(int k);                                             // which of the six it is: a whole one

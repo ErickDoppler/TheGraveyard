@@ -807,6 +807,23 @@ int main(int argc, char** argv) {
     glClear(GL_COLOR_BUFFER_BIT);
     SDL_GL_SwapWindow(win);
 
+    // A freeze that never ends would leave no hitch to write: a thread of its own watches, from the loading on, and says where it is stuck.
+    struct Watch {   // (however main is left, it is stopped and waited for)
+        std::atomic<bool> over{false};
+        std::thread it;
+        void stop() { over = true; if (it.joinable()) it.join(); }
+        ~Watch() { stop(); }
+    } watch;
+    if (asGame) watch.it = std::thread([&watch] {
+        int told = 0;
+        while (!watch.over) {
+            SDL_Delay(100);
+            const Uint64 from = trail::beat.load();
+            const double s = from ? static_cast<double>(SDL_GetTicksNS() - from) * 1e-9 : 0.0;
+            if (s < 1.0) { told = 0; continue; }
+            if (told < 60 && s >= (told < 5 ? 1.0 + 2.0 * told : 9.0 + 10.0 * (told - 4))) ++told, logMessage("graveyard: no new frame for %.0f s so far, at: %s", s, trail::at.load());
+        }
+    });
     graveyard::World world;
     Pages pages, foot;
     game::Ui title;
@@ -815,7 +832,11 @@ int main(int argc, char** argv) {
         std::atomic<bool> built{false};
         std::thread builder([&] { world.prepare(), built = true; });
         const Uint64 t0 = SDL_GetTicksNS();
+        double saidAt = 0.0;
+        logMessage("graveyard: loading: building the world");
         while (!built) {
+            trail::mark("building the world"), trail::beat.store(SDL_GetTicksNS());
+            if (const double s = static_cast<double>(SDL_GetTicksNS() - t0) * 1e-9; s >= saidAt + 5.0) saidAt = s, logMessage("graveyard: loading: still building after %.0f s, %.0f %%", s, static_cast<double>(world.ready()) * 100.0);
             SDL_Event e;
             while (SDL_PollEvent(&e))
                 if (e.type == SDL_EVENT_QUIT || (e.type == SDL_EVENT_KEY_DOWN && e.key.scancode == SDL_SCANCODE_ESCAPE)) {
@@ -833,12 +854,16 @@ int main(int argc, char** argv) {
             if (hidden) SDL_Delay(15);
         }
         builder.join();
+        logMessage("graveyard: loading: built in %.1f s; now the graphics card: its programs, textures and models", static_cast<double>(SDL_GetTicksNS() - t0) * 1e-9);
     }
+    trail::mark("getting the graphics card ready"), trail::beat.store(SDL_GetTicksNS());
     if (!good || !world.start()) {
         logFlush();
         if (!hidden) SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, kName, "This computer's graphics driver refused to draw the world. A newer driver may do it.\n\nThe driver's own words are in LOGS\\TheGraveyard.log, beside the game.", win);
         return 1;
     }
+    logMessage("graveyard: loading: the world is on the card");
+    trail::mark("starting the menu and the sound"), trail::beat.store(SDL_GetTicksNS());
     graveyard::Input none;
     if (landIs) world.land(landIs);
     if (hour >= 0.0f) world.setHour(hour);
@@ -943,20 +968,9 @@ int main(int argc, char** argv) {
     Uint64 was = SDL_GetTicksNS();
     const Uint64 began = was;
     float mouseX = 0.0f, mouseY = 0.0f;
+    GLsync queued = nullptr;          // the frame before this one, as far as the card has got with it
+    struct Ten { Uint64 from = 0; int frames = 0; double waited = 0.0; } ten;   // (AMD testing) what the last ten seconds were like
     int hitches = 0;
-    // A freeze that never ends would leave no hitch to write: a thread of its own watches, and says where the frame is stuck.
-    std::atomic<bool> over{false};
-    std::thread watch;
-    if (asGame) watch = std::thread([&over] {
-        int told = 0;
-        while (!over) {
-            SDL_Delay(100);
-            const Uint64 from = trail::beat.load();
-            const double s = from ? static_cast<double>(SDL_GetTicksNS() - from) * 1e-9 : 0.0;
-            if (s < 1.0) { told = 0; continue; }
-            if (told < 30 && s >= 1.0 + 2.0 * told) ++told, logMessage("graveyard: stuck for %.0f s so far, at: %s", s, trail::at.load());
-        }
-    });
     while (running) {
         trail::mark("the events"), trail::beat.store(SDL_GetTicksNS());
         // The headset's frame comes first: it waits for the headset, and says where the head will be.
@@ -981,9 +995,12 @@ int main(int argc, char** argv) {
         if (asGame) {
             if (game.changed) {   // the settings, as they are now
                 game.changed = false;
+                if (game.set.picture < 0) game.set.picture = world.weakChip() ? 2 : 0;   // (not chosen yet)
                 const game::Settings& o = game.set;
+                world.picture(o.picture);
                 world.fineness(o.detail == 0 ? 1.8f : o.detail == 1 ? 0.8f : 0.0f), world.fieldOfView(static_cast<float>(o.view)), world.marksWide(static_cast<float>(o.marks) * 0.01f), world.marksAre(match::markOf(o.aimMark), match::markOf(o.noseMark)), world.shakes(static_cast<float>(o.shake) * 0.01f), world.onePass(o.onePass || onePass);
                 comfort = o.comfort, mouseFlies = o.mouseFlies;
+                logMessage("graveyard: settings: wait for the screen %d, detail %d, picture %d, full screen %d, field of view %d", o.sync, o.detail, o.picture, o.full, o.view);
                 sound.engine = static_cast<float>(o.engine) * 0.01f, sound.wind = static_cast<float>(o.wind) * 0.01f, sound.guns = static_cast<float>(o.guns) * 0.01f;
                 if (!hidden && !sized && o.full != wasFull) SDL_SetWindowFullscreen(win, wasFull = o.full);
             }
@@ -1426,11 +1443,22 @@ int main(int argc, char** argv) {
         if (std::getenv("MC_NOVSYNC")) glFinish();
         trail::mark("showing the picture");
         if (!worn) blanked = false, SDL_GL_SwapWindow(win);
+        if (!worn) {   // The card is let to be one frame behind, no more. Some drivers (seen: Intel) otherwise take frame after frame and then stand still to catch up.
+            trail::mark("waiting for the card");
+            const Uint64 asked = SDL_GetTicksNS();
+            const GLsync sent = glFenceSync(0x9117 /* GL_SYNC_GPU_COMMANDS_COMPLETE */, 0);
+            if (queued) glClientWaitSync(queued, 1 /* GL_SYNC_FLUSH_COMMANDS_BIT */, 1000000000ull), glDeleteSync(queued);
+            queued = sent;
+            ten.waited += static_cast<double>(SDL_GetTicksNS() - asked) * 1e-6;
+        }
+        if (++ten.frames; asGame && SDL_GetTicksNS() - ten.from >= 10000000000ull) {
+            if (ten.from) logMessage("graveyard: the last 10 s: %.1f frames a second; of each, %.1f ms waited for the card", ten.frames * 1e9 / static_cast<double>(SDL_GetTicksNS() - ten.from), ten.waited / ten.frames);
+            ten = {SDL_GetTicksNS(), 0, 0.0};
+        }
         trail::mark("the frame's end");
         if (last) running = false;
     }
-    over = true, trail::beat.store(0);
-    if (watch.joinable()) watch.join();
+    watch.stop();
     if (frames > 0 || asGame) {
         logMessage("graveyard: %d frames, %.1f a second, %d late", frame, static_cast<double>(frame) * 1e9 / static_cast<double>(std::max<Uint64>(SDL_GetTicksNS() - began, 1)), slow);
         world.log();

@@ -26,12 +26,12 @@ void Pilot::is(Air& air, int craft, int skill, std::uint64_t seed) {
     manner_ = static_cast<Manner>(rng_.below(static_cast<std::uint32_t>(Manner::Count)));
     damage_.shape = shape_, over_ = true;
 }
-void Pilot::begin(float x, float z) {
+void Pilot::begin(float x, float z, const Vec3* toward) {
     Vec3 at;
     float yaw = 0.0f;
-    air_->start(x, z, at, yaw);
+    air_->start(x, z, toward, at, yaw);
     p_ = {}, p_.at = spotOf(at), p_.yaw = yaw, p_.own = basisFromYawPitch(yaw, 0.0f), p_.loose = true, p_.throttle = 0.8f;
-    damage_.shape = shape_, damage_.fresh(), health_ = {}, engine_ = {}, engine_.coughLeft = rng_.range(35.0f, 70.0f);
+    damage_.shape = shape_, damage_.fresh(), health_ = {}, health_.shield = toward ? 30.0f : 0.0f, engine_ = {}, engine_.coughLeft = rng_.range(35.0f, 70.0f);
     alive_ = 1.0f, fall_ = blindFor_ = afoot_ = reload_ = 0.0f, grounded_ = over_ = fast_ = trigger_ = smokes_ = false, by_ = match::kNobody, lostTo = "";
     std::fill(std::begin(struckLately_), std::end(struckLately_), 0.0f);
     target_ = lastBy_ = from_ = fetches_ = -1, notion_ = {}, bullets_.clear(), hits.clear(), wants.clear(), uses.clear(), stings.clear(), bagged.clear(), hornets_.clear(), power_ = match::Power::None, holds_ = 0, blindUntil_ = -1.0, pressAt_ = 0.0, does_ = Does::Roams;
@@ -391,7 +391,7 @@ void Pilot::step(float dt, double now, const std::vector<Contact>& others, const
         if (now > roams_ || length(roam_ - at) < 350.0f) {
             float yaw = 0.0f;
             const float a = rng_.range(0.0f, kTau), r = rng_.range(2000.0f, 9000.0f);
-            air_->start(clampf(at.x + std::cos(a) * r, -15000.0f, 15000.0f), clampf(at.z + std::sin(a) * r, -15000.0f, 15000.0f), roam_, yaw);
+            air_->start(clampf(at.x + std::cos(a) * r, -15000.0f, 15000.0f), clampf(at.z + std::sin(a) * r, -15000.0f, 15000.0f), nullptr, roam_, yaw);
             roams_ = now + 90.0;
         }
         want = unitOf(roam_ - at), want.y = clampf(want.y, -0.35f, 0.35f), want = unitOf(want), speed = 85.0f;

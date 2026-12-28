@@ -118,22 +118,46 @@ void Server::roster() {
     // (32 names and all: 32 x (10 + 25) and one, under what a datagram takes)
     all(kRoster, w.to);
 }
-// Somewhere over the graveyard, not beside anybody, and no further than twenty kilometres from any of them.
+// Near the fight and not in it: some three kilometres from where most are at one another, nobody close, and not before anybody's guns.
+// (Anywhere within twenty kilometres of everybody it was before, and minutes of flying to get to them.)
 void Server::begin(One& who) {
-    float best = -1e9f, x = 0.0f, z = 0.0f;
-    bool others = false;
-    for (const One& o : ones_) others = others || (&o != &who && o.is.in && o.is.alive && o.placed);
-    for (int k = 0; k < (others ? 160 : 1); ++k) {
-        const float a = unit() * 34000.0f - 17000.0f, b = unit() * 34000.0f - 17000.0f;
-        float near_ = 1e9f, far_ = 0.0f;
-        for (const One& o : ones_) if (&o != &who && o.is.in && o.is.alive && o.placed) { const float d = std::hypot(o.place.x - a, o.place.z - b); near_ = std::min(near_, d), far_ = std::max(far_, d); }
-        // (those who have flown off over the desert cannot be near to everybody who starts here)
-        const float s = others ? std::min(near_, 3000.0f) - 4.0f * std::max(far_ - (kSpread - 500.0f), 0.0f) + unit() * 1500.0f : 0.0f;
-        if (s > best) best = s, x = a, z = b;
+    std::vector<const One*> up;
+    for (const One& o : ones_) if (&o != &who && o.is.in && o.is.alive && o.placed) up.push_back(&o);
+    const auto apart = [](const One* a, const One* b) { return std::hypot(a->place.x - b->place.x, a->place.z - b->place.z); };
+    float x = unit() * 24000.0f - 12000.0f, z = unit() * 24000.0f - 12000.0f, tx = 0.0f, ty = 0.0f, tz = 0.0f;
+    if (!up.empty()) {
+        const One* hub = nullptr;                      // the one with most about them; fighting counts for more than company
+        float most = -1.0f;
+        for (const One* o : up) {
+            float w = unit() * 0.5f + (now_ - o->foughtAt < 12.0 ? 3.0f : 0.0f);
+            for (const One* p : up) if (p != o && apart(o, p) < 2500.0f) w += 1.0f;
+            if (w > most) most = w, hub = o;
+        }
+        int n = 0;
+        for (const One* p : up) if (apart(p, hub) < 2500.0f) tx += p->place.x, ty += p->place.y, tz += p->place.z, ++n;
+        tx /= static_cast<float>(n), ty /= static_cast<float>(n), tz /= static_cast<float>(n);
+        float best = -1e9f;
+        for (int k = 0; k < 160; ++k) {
+            const float way = unit() * 6.2831853f, r = 2500.0f + unit() * 1500.0f;
+            const float a = clampf(tx + std::cos(way) * r, -17000.0f, 17000.0f), b = clampf(tz + std::sin(way) * r, -17000.0f, 17000.0f);
+            float near_ = 1e9f, sights = 0.0f;
+            for (const One* o : up) {
+                const float dx = a - o->place.x, dz = b - o->place.z, d = std::hypot(dx, dz);
+                near_ = std::min(near_, d);
+                float q[4];
+                for (int i = 0; i < 4; ++i) q[i] = static_cast<float>(o->place.turn[i]) / 32767.0f;
+                const Vec3 ahead = basisOf(q).forward();
+                if (d < 4500.0f && ahead.x * dx + ahead.z * dz > 0.85f * d * std::hypot(ahead.x, ahead.z)) sights += 1.0f;
+            }
+            const float s = std::min(near_, 2200.0f) - 0.5f * std::hypot(a - tx, b - tz) - 1500.0f * sights + unit() * 300.0f;
+            if (s > best) best = s, x = a, z = b;
+        }
     }
     who.is.alive = true, who.is.lobby = false, who.hitBy = 0, who.markAt = 0.0, who.placed = true, who.place = {}, who.place.x = x, who.place.y = 300.0f, who.place.z = z, who.state.clear();
     Writer w;
-    w.put(x), w.put(z), who.talk.sure(kStart, w.to);
+    w.put(x), w.put(z);
+    if (!up.empty()) w.put(tx), w.put(ty), w.put(tz);   // (where to head, and how high the fight is; a program from before does not read it)
+    who.talk.sure(kStart, w.to);
     changed_ = true;
 }
 Bytes Server::said(float seconds) const { Writer w; w.put(hour_), w.put(seconds); return w.to; }
@@ -500,6 +524,7 @@ void Server::told(One& o, const net::Message& m) {
             const Place p = Place::from(r);
             if (!r.good || !o.is.alive || (o.place.when && static_cast<std::int32_t>(p.when - o.place.when) < 0)) break;
             if (p.moves[0] / 6 * 31 + p.moves[1] / 6 * 7 + p.throttle / 8 + p.fired + p.flares != o.moved) o.moved = p.moves[0] / 6 * 31 + p.moves[1] / 6 * 7 + p.throttle / 8 + p.fired + p.flares, o.busy = now_;
+            if (p.fired != o.place.fired) o.foughtAt = now_;
             o.place = p;
             // How fast it really goes, by the server's own clock, over some seconds: faster than it can, and it is written down.
             if (const Vec3 at{p.x, p.y, p.z}; o.markAt <= 0.0) o.mark = at, o.markAt = now_;
@@ -525,7 +550,7 @@ void Server::told(One& o, const net::Message& m) {
                 if (o.shells < 1 || now_ - o.shellAt > 7.0) { ++o.odd; break; }
                 --o.shells;
             } else { if (o.hitCredit < 1.0) { ++o.odd; break; } o.hitCredit -= 1.0; }   // (more than the guns can fire)
-            v.hitBy |= std::uint64_t{1} << o.is.id;
+            v.hitBy |= std::uint64_t{1} << o.is.id, v.foughtAt = o.foughtAt = now_;
             Writer w;
             w.put(o.is.id), w.put(part), w.put(cell), w.put(static_cast<std::uint8_t>(shell ? 1 : 0)), v.talk.sure(kHit, w.to);
             break;
@@ -821,7 +846,7 @@ void Client::tick(double now) {
                     if (r.good) { players_ = all_; for (std::size_t j = 0; j < kPlayers; ++j) if (!players_[j].in || !players_[j].alive) tracks_[j] = {}; }
                     break;
                 }
-                case kStart: t.at.x = r.get<float>(), t.at.z = r.get<float>(); if (r.good) told.push_back(t); break;
+                case kStart: t.at.x = r.get<float>(), t.at.z = r.get<float>(); if (r.left >= 12) t.to.x = r.get<float>(), t.to.y = r.get<float>(), t.to.z = r.get<float>(), t.toward = true; if (r.good) told.push_back(t); break;
                 case kPlaces:
                     while (r.left > 0 && r.good) {
                         const auto who = r.get<std::uint8_t>();

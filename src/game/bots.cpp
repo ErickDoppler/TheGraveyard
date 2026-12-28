@@ -130,7 +130,7 @@ void Bots::one(Bot& b, double now, int steps) {
         const match::Told& t = b.client.told.front();
         const std::size_t who = t.who;
         switch (t.kind) {
-            case match::kStart: b.pilot.begin(t.at.x, t.at.z), b.lost = false, b.begun = true, b.state.clear(), b.stateAt = 0.0; break;
+            case match::kStart: b.pilot.begin(t.at.x, t.at.z, t.toward ? &t.to : nullptr), b.lost = false, b.begun = true, b.state.clear(), b.stateAt = 0.0; break;
             case match::kHit: b.pilot.struck(t.part, static_cast<int>(t.at.x), t.by, now, t.at.y > 0.0f); if (rng_.chance(0.30f)) means(b, voices::Hit, t.by, 0.1f, now); break;
             case match::kPower: b.pilot.power(static_cast<match::Power>(t.part), static_cast<int>(t.at.y)); break;
             case match::kSting: b.pilot.stung(now); break;

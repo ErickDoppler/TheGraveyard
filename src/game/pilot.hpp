@@ -50,7 +50,7 @@ public:
     void skill(int k) { skill_ = k; }
     void lifelike(bool on) { lifelike_ = on; }          // its aeroplane turns like a real one (flight.hpp), as everybody's in a game for headsets
     void manner(Manner m) { manner_ = m; }              // (development)
-    void begin(float x, float z);                       // a whole aeroplane, near there
+    void begin(float x, float z, const mc::Vec3* toward = nullptr);   // a whole aeroplane, near there; toward: facing the fight, shielded
     void step(float dt, double now, const std::vector<Contact>& others, const std::vector<Hanging>& gifts, bool truce);   // others: by their number
     void struck(int part, int cell, std::uint8_t by, double now, bool shell = false);   // one of theirs has hit it
     void has(match::Gift kind);                         // the server says: it is ours

@@ -14,6 +14,7 @@ uniform float uOwn;
 #define uEye (uAnchor + uHead[V])
 vec3 fromEye(vec3 at) { return (at - uAnchor) - uHead[V]; }
 vec4 place(vec3 at) { return uTurn[V] * vec4(fromEye(at), 1.0); }
+uniform float uMist;          // how far off all is gone in the mist, metres; 0: there is none
 uniform float uTime, uWaves, uNight;
 uniform vec4 uField;        // the square: x, z, 1 / its side, metres of a cell
 uniform sampler2D uGround;  // height, stain, sand on it, metres from a hull at the sea's level
@@ -108,6 +109,7 @@ vec3 fogged(vec3 c, vec3 p) {
     float low = exp(-max(min(p.y, uEye.y), 0.0) / 520.0), thick = l < 10000.0 ? l : 10000.0 + 8000.0 * log(1.0 + (l - 10000.0) / 8000.0);   // (thinner far off: mountains are to be seen from 120 km)
     float a = max(1.0 - exp(-thick * (0.000016 + 0.000050 * low)), smoothstep(125000.0, 178000.0, l));
     float s = max(dot(d, uSun), 0.0);
+    if (uMist > 0.0) a = max(a, smoothstep(uMist * 0.45, uMist * 0.95, l));
     return mix(c, uLow * 0.92 + uSunColour * pow(s, 6.0) * 0.10 + vec3(0.004, 0.03, 0.09) * uNight * smoothstep(0.0, 3000.0, p.z), a);
 }
 float ownShade(vec3 from) {   // from the biplane, metres
@@ -771,6 +773,8 @@ void main() {
     }
     c = overSky(c, d);
     if (d.y < 0.05) c = mix(uLow * 0.92 + uSunColour * pow(max(dot(d, uSun), 0.0), 6.0) * 0.10, c, smoothstep(-0.02, 0.05, d.y));
+    if (uMist > 0.0)   // the sky low down is in the same mist as what stands before it
+        c = mix(uLow * 0.92 + uSunColour * pow(max(dot(d, uSun), 0.0), 6.0) * 0.10 + vec3(0.004, 0.03, 0.09) * uNight * smoothstep(0.0, 3000.0, uEye.z + d.z * uMist), c, smoothstep(0.02, 0.20, d.y));
     fragColour = vec4(film(c), 1.0);
 }
 )";
