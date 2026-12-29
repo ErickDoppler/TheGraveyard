@@ -74,6 +74,7 @@ struct Settings {
     int port = match::kPort, kills = 20, most = match::kPlayers, bots = 4, skill = game::kNormal;
     bool room = true, router = true, moves = true, talk = true, flood = true, gifts = true, mysteries = true, quips = true, start = false, headsets = false;
     int hour = 8, between = 30, perComputer = 0, kicks = 10, slowest = 0, idle = 0;
+    int turnMost = 165, forceMost = 0;             // without headsets: degrees a second at the fastest, and G (0: no limit)
 };
 struct Row {                                       // a line of the settings page
     const char* key;
@@ -110,6 +111,8 @@ Row rows[] = {
     {"percomputer", L"Players from one computer (one ID)", Row::Number, &set.perComputer, 0, match::kPlayers, L"0: any number"},
     {"slowest", L"Longest delay, milliseconds", Row::Number, &set.slowest, 0, 1000, L"0: any"},
     {"idle", L"Minutes of doing nothing until kicked", Row::Number, &set.idle, 0, 120, L"0: never"},
+    {"turnmost", L"Max rotation, degrees a second", Row::Number, &set.turnMost, 30, 180, L"165: as before"},
+    {"gmost", L"Max G (without headsets)", Row::Number, &set.forceMost, 0, 15, L"0: no limit"},
 };
 void load(const std::filesystem::path& file) {
     std::ifstream in(file);
@@ -156,6 +159,7 @@ match::Rules rulesOf() {
     r.seed = land;
     r.password = set.password, r.port = static_cast<std::uint16_t>(set.port), r.kills = set.kills, r.giftEvery = set.between, r.hour = static_cast<float>(set.hour), r.hourStays = set.moves ? 60.0 : 0.0;
     r.headsets = set.headsets;
+    r.turnMost = set.turnMost, r.forceMost = set.forceMost;
     r.name = set.name, r.greeting = set.greeting, r.most = set.most, r.perComputer = set.perComputer, r.kicksToBan = set.kicks, r.slowest = set.slowest, r.idle = set.idle * 60;
     r.talk = set.talk, r.flood = set.flood, r.gifts = set.gifts, r.mysteries = set.mysteries;
     r.bans = narrow(bansFile.wstring()), r.log = narrow(logFile.wstring());
@@ -238,7 +242,7 @@ void begin() {
     if (!server.start(rulesOf(), &why)) { ask(wide(why) + L".\nPerhaps another server runs on this port: another one can be set under Settings.", MB_ICONWARNING | MB_OK); return; }
     startedAt = clockNow(), lineSeen = 0, portNow = set.port, headsetsNow = set.headsets, passwordNow = set.password;
     SetWindowTextW(book, L"");
-    bots.open(world->air(), server, static_cast<std::uint16_t>(set.port), set.password, set.skill, set.headsets), bots.talks(set.quips), botsAt = 0.0;
+    bots.open(world->air(), server, static_cast<std::uint16_t>(set.port), set.password, set.skill, set.headsets, set.turnMost, set.forceMost), bots.talks(set.quips), botsAt = 0.0;
     if (set.router && !noRouter) router.open(static_cast<std::uint16_t>(set.port));
 }
 void end() { wanted = false, bots.close(), router.close(), server.stop(); }
@@ -366,8 +370,8 @@ void apply() {
     const bool kept = save(file);
     if (server.running()) {
         match::Rules r = rulesOf();
-        server.rules(r), bots.skill(set.skill), bots.talks(set.quips);
-        if (set.password != passwordNow) { passwordNow = set.password; bots.open(world->air(), server, static_cast<std::uint16_t>(portNow), set.password, set.skill, headsetsNow); }   // (they come anew, with the new one)
+        server.rules(r), bots.skill(set.skill), bots.talks(set.quips), bots.limits(set.turnMost, set.forceMost);
+        if (set.password != passwordNow) { passwordNow = set.password; bots.open(world->air(), server, static_cast<std::uint16_t>(portNow), set.password, set.skill, headsetsNow, set.turnMost, set.forceMost); }   // (they come anew, with the new one)
     }
     rulesNote = !kept ? L"They could not be written beside the program" : server.running() ? (set.headsets != headsetsNow ? L"Kept, and in use. \"VR players only\" counts when the server is stopped and started" : set.port != portNow ? L"Kept, and in use. The port counts at the next start" : L"Kept, and in use at once") : L"Kept";
     SetWindowTextW(note_, rulesNote.c_str());
@@ -414,7 +418,7 @@ void build() {
     make(Book, WC_BUTTONW, L"Send", WS_TABSTOP, 944, 630, 130, 36, kSend);
     int k = 0;
     for (Row& r : rows) {
-        const int col = k / 12, x = 44 + col * 520, y = 136 + (k % 12) * 39, id = kFirstRow + k;
+        const int col = k / 13, x = 44 + col * 520, y = 136 + (k % 13) * 36, id = kFirstRow + k;
         ++k;
         if (r.is == Row::Tick) { r.edit = make(Rules_, WC_BUTTONW, r.label, BS_AUTOCHECKBOX | WS_TABSTOP, x, y, 460, 26, id); continue; }
         make(Rules_, WC_STATICW, r.label, 0, x, y + 4, 250, 22);

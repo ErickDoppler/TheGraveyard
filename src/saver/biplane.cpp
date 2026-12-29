@@ -520,6 +520,7 @@ layout(location = 3) in vec4 aWhat;   // of what, which part, how much it moves,
 uniform mat3 uBody;
 uniform vec3 uBodyAt;                 // from uAnchor: a short way, exact
 uniform float uShade, uSpin, uPixel;  // uPixel: what a pixel covers a metre off
+uniform float uFast;
 uniform vec4 uMoves;                  // ailerons, elevator, rudder, the yoke
 uniform vec2 uNod;                    // the head: to the side, up
 out vec3 vAt, vRel, vNormal, vIn;
@@ -575,7 +576,8 @@ void main() {
     vNormal = uBody * n;
     vAt = uOwnAt + from;
     vRel = (uBodyAt - uHead[V]) + from;
-    gl_Position = unseen() ? vec4(2.0, 2.0, 2.0, 1.0) : uShade > 0.5 ? uOwnSun * vec4(from, 1.0) : uTurn[V] * vec4(vRel, 1.0);
+    // (blades that spin cast no sharp shadow: only the blur of them is there)
+    gl_Position = unseen() || (uShade > 0.5 && aWhat.x == 19.0 && uFast > 0.5) ? vec4(2.0, 2.0, 2.0, 1.0) : uShade > 0.5 ? uOwnSun * vec4(from, 1.0) : uTurn[V] * vec4(vRel, 1.0);
 }
 )";
 
@@ -654,6 +656,8 @@ vec3 around(vec3 r, bool plane) {
 void main() {
     int of = int(vOf + 0.5);
     float dist = length(vRel), px = max(length(dFdx(vRel)), length(dFdy(vRel))) * 0.7;
+    // Blades that spin are not seen as themselves: they go, by degrees as the engine takes up, and the blur below is what there is.
+    if (of == 19 && uFast > 0.01 && fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715)))) < uFast * 1.15) discard;
     float round2 = 1.0;      // metres from the line an eye looks along
     if (of == 13 || of == 23) {
         vec3 q = vec3(abs(vIn.x), vIn.yz) - uEyeAt;
@@ -674,11 +678,11 @@ void main() {
     if (of == 22) {        // the propeller, going round
         float r = length(vUv), a = atan(vUv.y, vUv.x);
         if (uFast < 0.01 || r < 0.12) discard;
-        float blades = 0.5 + 0.5 * cos(3.0 * (a - uSpin * 0.31)), w = 0.10 + 0.22 * pow(blades, 3.0) + 0.05 * wNoise(vec3(r * 40.0, a * 2.0, 1.0));
+        float blades = 0.5 + 0.5 * cos(3.0 * (a - uSpin * 0.31)), w = 0.08 + 0.34 * blades * blades + 0.02 * wNoise(vec3(r * 40.0, a * 2.0, 1.0));
         float tip = smoothstep(0.90, 0.955, r) * smoothstep(1.0, 0.985, r);
         vec3 steel = vec3(0.32, 0.33, 0.34) * lightOn(n, sunAt(vAt, n), 1.0) * 0.9 + uSunColour * pow(max(dot(reflect(-uSun, n), v), 0.0), 6.0) * 0.12;
         vec3 c = mix(steel, blue * (1.2 + 1.2 * uNight), tip);
-        float alpha = (w * smoothstep(1.0, 0.97, r) * (1.0 - 0.45 * r) + tip * (0.22 + 0.25 * blades)) * uFast;
+        float alpha = (w * smoothstep(1.0, 0.97, r) * (1.0 - 0.45 * r) + tip * (0.16 + 0.14 * blades)) * uFast;
         fragColour = vec4(film(c), clamp(alpha, 0.0, 0.85));
         return;
     }

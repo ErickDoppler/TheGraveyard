@@ -19,11 +19,14 @@ struct Settings {
     std::string called = "", greeting = "";   // its name and what everybody is told who comes
     int bots = 0, most = 32;       // so many computer pilots at once; so many people
     int kicks = 10, slowest = 0;   // so often sent away and it is for good; milliseconds, 0: anybody
+    int turnmost = 165, gmost = 0; // the server's limits without headsets: degrees a second, and G (0: no limit)
     bool talk = true, mysteries = true;
     bool quips = true;             // the computer's pilots say something
     // graphics
     int detail = 1;                // 0 quick, 1 fine, 2 finest
     int picture = -1;              // 0 full, 1 light, 2 lightest; -1 not yet chosen: by the graphics chip
+    int fog = -1;                  // km, 8 to 50, and 51 for none; -1 not yet chosen: as the picture has it
+    int upscale = -1;              // FSR: 0 off, 1 quality, 2 balanced, 3 performance; -1 not yet chosen: by the graphics chip
     // video
     bool full = true, sync = true, rate = false;
     int view = 48;                 // degrees, up and down

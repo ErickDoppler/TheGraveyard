@@ -34,6 +34,7 @@
 #include "gfx/gl.hpp"
 #include "render/wreckskin.hpp"
 #include "shaders.hpp"
+#include "fsr.hpp"
 #include "world/wreckholes.hpp"
 #include "world/simpler.hpp"
 #include "world/farland.hpp"
@@ -258,7 +259,6 @@ struct Times {
     using GenProc = void(APIENTRY*)(GLsizei, GLuint*);
     bool on = std::getenv("MC_TIMES") != nullptr;
     Uint64 lastLook = 0;   // (AMD testing) one frame in ten seconds is timed on the card too
-    bool looking = false;
     QueryProc counter = nullptr;
     Result64Proc result = nullptr;
     GenProc gen = nullptr;
@@ -269,7 +269,7 @@ struct Times {
     std::vector<GLuint> spare;
     void mark(const char* name) {
         trail::mark(name);
-        if (!on) return;
+        if (!on) return query(name);
         if (!counter) counter = reinterpret_cast<QueryProc>(SDL_GL_GetProcAddress("glQueryCounter")), result = reinterpret_cast<Result64Proc>(SDL_GL_GetProcAddress("glGetQueryObjectui64v")), gen = reinterpret_cast<GenProc>(SDL_GL_GetProcAddress("glGenQueries"));
         int k = 0;
         while (k < static_cast<int>(parts.size()) && std::strcmp(parts[static_cast<std::size_t>(k)].name, name)) ++k;
@@ -280,17 +280,58 @@ struct Times {
         counter(q, 0x8E28);
         open.push_back({k, q}), cpuAt.push_back(static_cast<double>(SDL_GetTicksNS()) * 1e-6);
     }
-    void begin() {
-        if (on || SDL_GetTicksNS() - lastLook < 10000000000ull) return;
-        lastLook = SDL_GetTicksNS(), on = looking = true, parts.clear();
+    // (AMD testing) Every frame is timed on the card as it goes, and read some frames later, so nothing waits for it. Written down: a slow one, itself, and one
+    // in ten seconds. `outside`: what the card spent between the frame before and this one, which is none of the world's drawing.
+    struct Frame_ { std::vector<std::pair<const char*, GLuint>> marks; std::string seen; double wall = 0.0; };
+    Frame_ kept[4];
+    int now_ = 0;
+    unsigned long long lastEnd = 0;
+    Uint64 lastSlow = 0, begunAt = 0;
+    void query(const char* name) {
+        if (!counter) counter = reinterpret_cast<QueryProc>(SDL_GL_GetProcAddress("glQueryCounter")), result = reinterpret_cast<Result64Proc>(SDL_GL_GetProcAddress("glGetQueryObjectui64v")), gen = reinterpret_cast<GenProc>(SDL_GL_GetProcAddress("glGenQueries"));
+        if (!counter || !result || !gen) return;
+        GLuint q = 0;
+        if (spare.empty()) gen(1, &q);
+        else q = spare.back(), spare.pop_back();
+        counter(q, 0x8E28);
+        kept[now_].marks.push_back({name, q});
     }
-    void looked() {
-        if (!looking) return;
-        std::string line;
-        double all = 0.0;
-        for (const Part& p : parts) { all += p.gpu; if (p.gpu >= 0.3) { char b[80]; std::snprintf(b, sizeof b, ", %s %.1f", p.name, p.gpu); line += b; } }
-        logMessage("graveyard: one frame on the card, %.1f ms: %s", all, line.empty() ? "" : line.c_str() + 2);
-        on = looking = false, parts.clear();
+    void begin() {
+        if (on) return;
+        {
+            const Uint64 now = SDL_GetTicksNS();
+            if (begunAt) kept[now_].wall = static_cast<double>(now - begunAt) * 1e-6;   // (the frame before, by the clock)
+            begunAt = now;
+        }
+        now_ = (now_ + 1) % 4;
+        Frame_& f = kept[now_];   // (four frames old: the card is long done with it)
+        if (f.marks.size() > 1 && result) {
+            std::vector<unsigned long long> at(f.marks.size());
+            for (std::size_t k = 0; k < at.size(); ++k) result(f.marks[k].second, 0x8866, &at[k]);
+            const bool wrapped = !std::is_sorted(at.begin(), at.end());   // (the card's clock begins again once an hour)
+            const double in = static_cast<double>(at.back() - at.front()) * 1e-6, outside = lastEnd && at.front() > lastEnd ? static_cast<double>(at.front() - lastEnd) * 1e-6 : 0.0;
+            lastEnd = at.back();
+            const Uint64 now = SDL_GetTicksNS();
+            const bool slow = !wrapped && (in + outside > 60.0 || f.wall > 60.0);
+            if (!wrapped && ((slow && now - lastSlow > 1000000000ull) || now - lastLook > 10000000000ull)) {
+                if (slow) lastSlow = now;
+                lastLook = now;
+                std::string line;
+                for (std::size_t k = 0; k + 1 < at.size(); ++k) if (const double g = static_cast<double>(at[k + 1] - at[k]) * 1e-6; g >= 0.3) { char b[80]; std::snprintf(b, sizeof b, ", %s %.1f", f.marks[k].first, g); line += b; }
+                logMessage("graveyard: %s, %.0f ms by the clock; on the card %.1f ms drawing, %.1f ms outside it; %s: %s", slow ? "a SLOW frame" : "one frame", f.wall, in, outside, f.seen.c_str(), line.empty() ? "" : line.c_str() + 2);
+            }
+        }
+        for (const auto& m : f.marks) spare.push_back(m.second);
+        f.marks.clear(), f.seen.clear();
+    }
+    void done(const char* seen) {   // seen: what was on the screen
+        if (on) return;
+        query("(end)"), kept[now_].seen = seen;
+    }
+    void over() { if (!on) query("words and panels"); }
+    void overDone(const char* what) {   // what: the panels that were up
+        if (on) return;
+        query("(end)"), kept[now_].seen += std::string("; up: ") + what;
     }
     void end() {   // (waits for the card: for measuring only)
         if (!on || open.empty()) return;
@@ -946,7 +987,7 @@ struct World::Impl {
             if (yaw_ == 0.0f) yaw_ = s.z;
         }
         roll *= limbs, pitch *= limbs, yaw_ *= limbs * limbs;
-        const Vec3 go = flies(p, damage, {roll, pitch, yaw_}, limbs, in.fast, alive, grounded, fall, static_cast<float>(clock), dt, lifelike ? kLifelikeForce : 0.0f, lifelike ? kLifelike : kLively);
+        const Vec3 go = flies(p, damage, {roll, pitch, yaw_}, limbs, in.fast, alive, grounded, fall, static_cast<float>(clock), dt, lifelike ? kLifelikeForce : static_cast<float>(forceMost), lifelike ? kLifelike : turning(kLively, turnMost));
         touch(dt, dt > 0.0f ? go / dt : Vec3{});
         if (perished) return;
         const float yawWas = p.yaw;
@@ -1017,6 +1058,7 @@ struct World::Impl {
     };
     std::vector<Piece> pieces;                         // what has come off it, and is somewhere
     bool lifelike = false;
+    int turnMost = kTurnAsIs, forceMost = 0;   // what the server allows
     bool perished = false, grounded = false, handBefore = false;
     float perishedFor = 0.0f, alive = 1.0f, fall = 0.0f, shaken = 0.0f, bled = 0.0f, sooty = 0.0f;
     float struckLately[biplane::kRegions] = {};
@@ -2399,20 +2441,21 @@ struct World::Impl {
     std::vector<Run> run;
     Mat4 fromSun[3];
     Vec3 looked[3], lookedSun[3];
-    std::uint64_t lookedAt[3] = {}, looks = 0;
+    std::uint64_t lookedAt[3] = {}, looks = 0, sunLooked = 0;
     Vec4 middle[3];
     bool reversed = false, twoAtOnce = true, triedBoth = false;
-    // For a weaker graphics chip the world is drawn smaller and stretched over the screen, with fewer samples a pixel and smaller maps of shadow and sky.
+    // For a weaker graphics chip the world is drawn with fewer samples a pixel and smaller maps of shadow and sky.
     // They also have mist: all is gone in it 10 km off, and nothing further is drawn.
-    struct Light { float scale; int samples, shadow, sky; float slow, mist; };   // (slow: so much longer the sky takes to be painted again)
-    static constexpr Light kLight[3] = {{1.0f, 4, 4096, 1, 1.0f, 0.0f}, {0.67f, 2, 2048, 2, 2.0f, 10000.0f}, {0.5f, 0, 1024, 2, 4.0f, 10000.0f}};
+    struct Light { int samples, shadow, sky; float slow, mist; };   // (slow: so much longer the sky takes to be painted again)
+    static constexpr Light kLight[3] = {{4, 4096, 1, 1.0f, 0.0f}, {2, 2048, 2, 2.0f, 10000.0f}, {0, 1024, 2, 4.0f, 10000.0f}};
     float mist = 0.0f;
+    int fogAsked = -1;   // km; 0: none; -1: as the picture has it
     int lightAsked = 0, lightNow = 0, samples = 4, shadowSize = kShadow, skyW = 3072, skyH = 768;
     bool weakChip = false;
     void fit(int level) {
         const Light& l = kLight[level];
         if (level != lightNow) logMessage("graveyard: the picture is now %s", level == 0 ? "full" : level == 1 ? "light" : "lightest");
-        lightNow = level, samples = l.samples, mist = l.mist;
+        lightNow = level, samples = l.samples, mist = fogAsked < 0 ? l.mist : static_cast<float>(fogAsked) * 1000.0f;
         if (l.shadow != shadowSize) {
             shadowSize = l.shadow;
             glActiveTexture(GL_TEXTURE1), glBindTexture(GL_TEXTURE_2D_ARRAY, shadow);
@@ -2429,7 +2472,11 @@ struct World::Impl {
     }
 
     // pictures: with four samples a pixel (fewer for a weak chip), and what comes of them
-    struct Target { GLuint fbo = 0, colour = 0, depth = 0; int w = 0, h = 0, samples = 0; } many1, many2;
+    struct Target { GLuint fbo = 0, colour = 0, depth = 0; int w = 0, h = 0, samples = 0; } many1, many2, full;
+    // Upscaling: the small picture brought to one sample a pixel, and what is made of it at the whole size.
+    GLuint easu = 0, rcas = 0, smallColour = 0, smallDepth = 0, smallTo = 0, upColour = 0, upTo_ = 0;
+    int smallW_ = 0, smallH_ = 0, upW = 0, upH = 0, upscaleAsked = 0;
+    static constexpr float kUpscale[4] = {1.0f, 1.0f / 1.5f, 1.0f / 1.7f, 0.5f};
     GLuint done_ = 0, doneTo[2] = {}, layerFrom = 0;
     int doneW = 0, doneH = 0;
     std::size_t bytes = 0;
@@ -2526,6 +2573,23 @@ struct World::Impl {
             return p;
         }();
         if (!post) return false;
+        {   // (without these there is no upscaling, and the picture is drawn at its whole size)
+            const auto plain = [](const char* what, const char* frag) {
+                const GLuint p = glCreateProgram();
+                for (int k = 0; k < 2; ++k) {
+                    const GLuint s = glCreateShader(k ? GL_FRAGMENT_SHADER : GL_VERTEX_SHADER);
+                    const std::string text = std::string("#version 330 core\n") + (k ? frag : kPostVert);
+                    const char* t = text.c_str();
+                    glShaderSource(s, 1, &t, nullptr), glCompileShader(s), glAttachShader(p, s), glDeleteShader(s);
+                }
+                glLinkProgram(p);
+                GLint ok = 0;
+                glGetProgramiv(p, GL_LINK_STATUS, &ok);
+                if (!ok) { char log[1500]; glGetProgramInfoLog(p, sizeof log, nullptr, log), logMessage("graveyard: %s: %s", what, log); return 0u; }
+                return p;
+            };
+            easu = plain("upscaling", glsl::kEasuFrag), rcas = easu ? plain("sharpening", glsl::kRcasFrag) : 0u;
+        }
         trail::mark("textures and models to the card"), logMessage("graveyard: compiling done; textures and models to the card");
         const int n = square.n;
         glGenTextures(1, &field), glActiveTexture(GL_TEXTURE0), glBindTexture(GL_TEXTURE_2D, field);
@@ -2664,7 +2728,42 @@ struct World::Impl {
     }
 
     // What is drawn into: four samples a pixel, eight bits a colour (the shaders give what the eye is to see, encoded), depth in floats.
-    bool target(Target& t, int w, int h, bool two) {
+    // The small picture, one sample a pixel, its depth beside it; EASU makes it the whole size, RCAS sharpens it into the picture that the rest is drawn on.
+    void enlarge(const Target& t, int w, int h, int outW, int outH) {
+        const auto flat = [](GLuint& tex, GLint inner, GLenum format, GLenum type, int tw, int th) {
+            if (!tex) glGenTextures(1, &tex);
+            glBindTexture(GL_TEXTURE_2D, tex), glTexImage2D(GL_TEXTURE_2D, 0, inner, tw, th, 0, format, type, nullptr);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST), glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST), glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, 0);
+        };
+        glActiveTexture(GL_TEXTURE3);
+        if (smallW_ != w || smallH_ != h) {
+            flat(smallColour, GL_RGBA8, GL_RGBA, GL_UNSIGNED_BYTE, w, h), flat(smallDepth, GL_DEPTH_COMPONENT32F, GL_DEPTH_COMPONENT, GL_FLOAT, w, h);
+            if (!smallTo) glGenFramebuffers(1, &smallTo);
+            glBindFramebuffer(GL_FRAMEBUFFER, smallTo), glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, smallColour, 0), glFramebufferTexture2D(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_TEXTURE_2D, smallDepth, 0);
+            smallW_ = w, smallH_ = h;
+        }
+        if (upW != outW || upH != outH) {
+            flat(upColour, GL_RGBA8, GL_RGBA, GL_UNSIGNED_BYTE, outW, outH);
+            if (!upTo_) glGenFramebuffers(1, &upTo_);
+            glBindFramebuffer(GL_FRAMEBUFFER, upTo_), glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, upColour, 0);
+            upW = outW, upH = outH;
+        }
+        target(full, outW, outH, false, samples);
+        glBindFramebuffer(GL_READ_FRAMEBUFFER, t.fbo), glBindFramebuffer(GL_DRAW_FRAMEBUFFER, smallTo);
+        glBlitFramebuffer(0, 0, w, h, 0, 0, w, h, GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT, GL_NEAREST);
+        const float sx = static_cast<float>(w) / static_cast<float>(outW), sy = static_cast<float>(h) / static_cast<float>(outH);
+        glDisable(GL_DEPTH_TEST), glDisable(GL_BLEND), glBindVertexArray(none);
+        glBindFramebuffer(GL_FRAMEBUFFER, upTo_), glViewport(0, 0, outW, outH);
+        glUseProgram(easu), glUniform1i(glGetUniformLocation(easu, "uFar"), 3), glUniform2f(glGetUniformLocation(easu, "uToSmall"), sx, sy);
+        glActiveTexture(GL_TEXTURE3), glBindTexture(GL_TEXTURE_2D, smallColour), glDrawArrays(GL_TRIANGLES, 0, 3);
+        glBindFramebuffer(GL_FRAMEBUFFER, full.fbo), glViewport(0, 0, outW, outH);
+        glEnable(GL_DEPTH_TEST), glDepthMask(GL_TRUE), glDepthFunc(GL_ALWAYS);
+        glUseProgram(rcas), glUniform1i(glGetUniformLocation(rcas, "uUp"), 3), glUniform1i(glGetUniformLocation(rcas, "uDepth"), 9), glUniform2f(glGetUniformLocation(rcas, "uToSmall"), sx, sy);
+        glActiveTexture(GL_TEXTURE0 + 9), glBindTexture(GL_TEXTURE_2D, smallDepth);   // (8 is the far land's)
+        glActiveTexture(GL_TEXTURE3), glBindTexture(GL_TEXTURE_2D, upColour), glDrawArrays(GL_TRIANGLES, 0, 3);
+        glActiveTexture(GL_TEXTURE0);
+    }
+    bool target(Target& t, int w, int h, bool two, int samples) {
         if (t.fbo && t.w == w && t.h == h && t.samples == samples) return true;
         if (t.fbo) { glDeleteFramebuffers(1, &t.fbo); if (two) { const GLuint x[2] = {t.colour, t.depth}; glDeleteTextures(2, x); } else { const GLuint x[2] = {t.colour, t.depth}; glDeleteRenderbuffers(2, x); } }
         t = {};
@@ -2797,18 +2896,19 @@ struct World::Impl {
         glDrawElementsInstanced(GL_TRIANGLES, kPatch * kPatch * 6, GL_UNSIGNED_SHORT, nullptr, static_cast<GLsizei>(p.size()));
     }
     // Every aeroplane there is, ours, the others', and what has come off them: kind by kind.
-    void biplaneBy(const Frame& f, GLuint first, GLuint others, bool shade, bool glass) const {
+    mutable double craftTris = 0.0;   // (AMD testing) drawn this frame, all passes
+    void biplaneBy(const Frame& f, GLuint first, GLuint others, bool shade, bool glass, int whose = 0) const {   // whose: 0 all, 1 one's own, 2 all but that
         std::vector<const Rival*> seen_[biplane::kCrafts];
         bool is[biplane::kCrafts] = {};
-        is[craft] = !perished && !(f.farOff && !shade);
-        if (!shade) {
+        is[craft] = whose != 2 && !perished && !(f.farOff && !shade);
+        if (!shade && whose != 1) {
             for (int k = 0; playing && k < 2; ++k) for (const Rival& o : k ? ghosts : rivals) if (o.on && length(o.at - f.mid) < 9000.0f && f.sees->ball(o.at, o.damage.shape->reach)) seen_[o.damage.shape - shapes].push_back(&o), is[o.damage.shape - shapes] = true;
             for (const Piece& q : pieces) is[q.craft] = true;
             for (const Limp& l : dropped) is[l.craft] = true;
         }
-        for (int c = 0; c < biplane::kCrafts; ++c) if (is[c]) craftBy(f, c ? others : first, c, seen_[c], shade, glass);
+        for (int c = 0; c < biplane::kCrafts; ++c) if (is[c]) craftBy(f, c ? others : first, c, seen_[c], shade, glass, whose);
     }
-    void craftBy(const Frame& f, GLuint p, int kind_, const auto& theirs, bool shade, bool glass) const {
+    void craftBy(const Frame& f, GLuint p, int kind_, const auto& theirs, bool shade, bool glass, int whose = 0) const {
         const biplane::Shape& s = shapes[kind_];
         common(f, p);
         set(p, "uShade", shade ? 1.0f : 0.0f), set(p, "uPixel", f.pixel), set(p, "uKind", static_cast<float>(kind_));
@@ -2834,7 +2934,7 @@ struct World::Impl {
         const auto draw_ = [&](const Damage::Cells& these, const float* hurt, const float* bend, int g, int which) {   // which: 0 all of it, 1 but for the wings that beat, 2 those
             std::uint32_t from = 0, many = 0;
             float now = 0.0f;
-            const auto flush = [&] { if (many) glUniform1f(hurt_, now), glDrawElements(GL_TRIANGLES, static_cast<GLsizei>(many), GL_UNSIGNED_INT, reinterpret_cast<const void*>(static_cast<std::size_t>(from) * 4)); many = 0; };
+            const auto flush = [&] { if (many) craftTris += many / 3.0, glUniform1f(hurt_, now), glDrawElements(GL_TRIANGLES, static_cast<GLsizei>(many), GL_UNSIGNED_INT, reinterpret_cast<const void*>(static_cast<std::size_t>(from) * 4)); many = 0; };
             for (int r = 0; r < biplane::kRegions; ++r) {
                 const biplane::Cell& c = s.cells[static_cast<std::size_t>(r)];
                 if (!c.many[g]) continue;
@@ -2886,7 +2986,7 @@ struct World::Impl {
         };
         doll(nullptr, false);
         const auto whirl = [](float turnover, float blades) { return smoothstep(0.25f, 0.6f, turnover) * (blades > 0.05f ? 1.0f : 0.0f); };
-        if (kind_ == craft && !perished && !(f.farOff && !shade)) {
+        if (whose != 2 && kind_ == craft && !perished && !(f.farOff && !shade)) {
             Damage::Cells there;
             there.set(), there &= ~damage.gone;
             if (!shade && seated_ && !pilotLost && mode == Mode::Biplane) there.reset(biplane::kPilotHead);   // (one does not see one's own)
@@ -2898,7 +2998,7 @@ struct World::Impl {
             if (s.living()) opens(tears(s, there, damage.hurt)), holdsOn(grip);
             place(f.craft, f.craftAt, plane.at.f()), whole(there, damage.hurt, damage.bend, plane.moves.x, plane.spin, plane.turnover, plane.at.f() - f.mid);
         }
-        if (shade) return;
+        if (shade || whose == 1) return;
         set(p, "uOwn", 0.0f), set(p, "uBlink", 0.0f);
         for (const Rival* o : theirs) {
             Damage::Cells there;
@@ -2961,9 +3061,10 @@ struct World::Impl {
     }
     using Put = std::vector<std::pair<float, std::array<float, 14>>>;
     // Smoke, flares, tracers and the marks, the furthest first.
-    void behind(const Frame& f, GLuint p, const Sight& sight) const {
+    void behind(const Frame& f, GLuint p, const Sight& sight, int which = 0) const {   // which: 0 all, 1 what is close about one's own aeroplane and the gun sights, 2 the rest
         std::vector<std::pair<float, std::array<float, 14>>> v;
         const auto put = [&](Vec3 at, float size, Vec3 along_, int kind, Vec3 c, float alpha, float seed, float age) {
+            if (which && (which == 1) != (kind == 3 || kind == 4 || length(at - plane.at.f()) < 30.0f)) return;
             const Vec3 r = at - f.anchor;
             v.push_back({length(at - f.mid), {r.x, r.y, r.z, size, along_.x, along_.y, along_.z, static_cast<float>(kind), c.x, c.y, c.z, alpha, seed, age}});
         };
@@ -2989,7 +3090,8 @@ struct World::Impl {
         powersSeen(f, sight, put);
         giftsSeen(f, sight, put);
         spill(f, p, v);
-        v.clear(), marks(f, v);
+        v.clear();
+        if (which != 2) marks(f, v);
         if (!v.empty()) glDisable(GL_DEPTH_TEST), spill(f, p, v), glEnable(GL_DEPTH_TEST);   // (nothing hides them)
     }
     void spill(const Frame& f, GLuint p, const Put& v) const {
@@ -3009,10 +3111,12 @@ struct World::Impl {
     }
 
     void draw(const Eye* eyes, int n, int w, int h, const unsigned* to, float fade, float narrow) {
-        trail::mark("drawing, getting ready"), times.begin();
+        trail::mark("drawing, getting ready"), times.begin(), craftTris = 0.0;
         fit(worn || n > 1 ? 0 : lightAsked);   // (a headset always has the full picture)
         const int outW = w, outH = h;
-        w = std::max(static_cast<int>(static_cast<float>(w) * kLight[lightNow].scale), 16), h = std::max(static_cast<int>(static_cast<float>(h) * kLight[lightNow].scale), 16);
+        const float scale = worn || n > 1 || !rcas ? 1.0f : kUpscale[upscaleAsked];
+        const bool upscaled = scale < 1.0f;
+        w = std::max(static_cast<int>(static_cast<float>(w) * scale), 16), h = std::max(static_cast<int>(static_cast<float>(h) * scale), 16);
         Frame f;
         f.h = h;
         // ---- the hour ----
@@ -3087,7 +3191,9 @@ struct World::Impl {
             const bool other = dot(f.sun, lookedSun[k]) < 0.9976f, turned = other || length(f.sun - lookedSun[k]) > 1e-5f;
             if (!turned && length(c - looked[k]) < 1.0f) continue;
             if (quick && !other && looks - lookedAt[k] < (k == 2 ? 2u : 1u)) continue;   // (far off a step is small)
-            looked[k] = c, lookedSun[k] = f.sun, lookedAt[k] = looks;
+            // On the light pictures the sun's going across is followed in one frame of three: a look costs an integrated chip 15 ms.
+            if (lightNow && !quick && !other && length(c - looked[k]) < 1.0f && looks - sunLooked < 3) continue;
+            looked[k] = c, lookedSun[k] = f.sun, lookedAt[k] = sunLooked = looks;
             Mat4 flat = mat4Identity();
             flat.m[0] = 1.0f / r, flat.m[5] = 1.0f / r, flat.m[10] = -1.0f / 26000.0f;
             fromSun[k] = flat * lookAlong(c, f.sun * -1.0f);
@@ -3096,7 +3202,7 @@ struct World::Impl {
             glFramebufferTextureLayer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, shadow, 0, k);
             glViewport(0, 0, shadowSize, shadowSize), glClear(GL_DEPTH_BUFFER_BIT);
             const auto sunward = [&](GLuint p) { common(f, p), set(p, "uShade", 1.0f), set(p, "uOnlySure", 0.0f), glUniformMatrix4fv(glGetUniformLocation(p, "uShadowProj"), 1, GL_FALSE, fromSun[k].m); };
-            if (k < 2 || mist <= 0.0f) {   // (in the mist there is nothing to be seen of the furthest shadows: the map is left empty)
+            if (k < 2 || mist <= 0.0f || mist > 12000.0f) {   // (in a near mist there is nothing to be seen of the furthest shadows: the map is left empty)
                 sunward(one.shade), set(one.shade, "uSee", -texel), ships(one.shade, sees, mid, f.pixel, texel, 0.0f);
                 std::vector<Patch> p;
                 cover(p, sees, false, 60000.0f);
@@ -3118,31 +3224,38 @@ struct World::Impl {
         const auto nearer = [&](const Patch& a, const Patch& b) { return a.reach < b.reach; };
         std::stable_sort(dry.begin(), dry.end(), nearer), std::stable_sort(wet.begin(), wet.end(), nearer);
 
-        pictures(w, h);
+        pictures(outW, outH);
         bool two = n > 1 && twoAtOnce && gl::multiviewSupported() && image3DMany;
         if (two && !triedBoth) {
             triedBoth = true;
             while (glGetError() != GL_NO_ERROR) {}
             if (!make(both, true)) twoAtOnce = two = false;
         }
-        if (two && !target(many2, w, h, true)) twoAtOnce = two = false;
+        if (two && !target(many2, w, h, true, samples)) twoAtOnce = two = false;
         for (int pass = 0; pass < (two ? 1 : n); ++pass) {
             Frame g = f;
             if (!two) {
-                target(many1, w, h, false);
+                target(many1, w, h, false, upscaled ? std::max(samples, 2) : samples);   // (the upscaler wants smooth edges to work from)
                 if (pass) g.turn[0] = f.turn[1], g.head[0] = f.head[1], std::copy(f.rays + 9, f.rays + 18, g.rays);
             }
             const Target& t = two ? many2 : many1;
             glBindFramebuffer(GL_FRAMEBUFFER, t.fbo), glViewport(0, 0, w, h);
             if (reversed) clipControl(GL_LOWER_LEFT, GL_ZERO_TO_ONE), glClearDepth(0.0);
             glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
-            scene(g, two ? both : one, sight, dry, wet, least);
+            scene(g, two ? both : one, sight, dry, wet, least, upscaled);
+            if (upscaled) {                // the world brought up to size, and on it, at the whole size, one's own aeroplane
+                times.mark("upscaling");
+                enlarge(t, w, h, outW, outH);
+                Frame o = g;
+                o.h = outH, o.pixel = g.pixel * static_cast<float>(h) / static_cast<float>(outH);
+                own_(o, two ? both : one);
+            }
             times.mark("last pass");
             for (int k = 0; k < (two ? 2 : 1); ++k) {   // the samples brought together
                 if (two) glBindFramebuffer(GL_READ_FRAMEBUFFER, layerFrom), glFramebufferTextureLayer(GL_READ_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, t.colour, 0, k);
-                else glBindFramebuffer(GL_READ_FRAMEBUFFER, t.fbo);
+                else glBindFramebuffer(GL_READ_FRAMEBUFFER, upscaled ? full.fbo : t.fbo);
                 glBindFramebuffer(GL_DRAW_FRAMEBUFFER, doneTo[two ? k : pass]);
-                glBlitFramebuffer(0, 0, w, h, 0, 0, w, h, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+                glBlitFramebuffer(0, 0, outW, outH, 0, 0, outW, outH, GL_COLOR_BUFFER_BIT, GL_NEAREST);
             }
         }
         if (reversed) clipControl(GL_LOWER_LEFT, GL_NEGATIVE_ONE_TO_ONE), glClearDepth(1.0);
@@ -3158,7 +3271,15 @@ struct World::Impl {
         }
         glActiveTexture(GL_TEXTURE0);
         glEnable(GL_DEPTH_TEST);
-        times.end(), times.looked();
+        times.end();
+        {
+            int close_ = 0, about = 0;
+            for (const Rival& o : rivals) if (o.on) { const float d = length(o.at - plane.at.f()); close_ += d < 500.0f, about += d < 9000.0f; }
+            const char* view = mode != Mode::Biplane ? "no aeroplane of one's own" : viewed >= 0 ? "watching another" : seated_ && !perished && !pilotLost ? "cockpit" : "outside";
+            char seen[200];
+            std::snprintf(seen, sizeof seen, "%s, craft %d, %d others within 500 m and %d within 9 km, aircraft %.2f million triangles, the world %dx%d", view, static_cast<int>(craft), close_, about, craftTris * 1e-6, w, h);
+            times.done(seen);
+        }
     }
 
     // ---- the picture of the sky: one is shown going over into the next, while a third is made, some strips of it in every frame ----
@@ -3183,7 +3304,8 @@ struct World::Impl {
         glUseProgram(paint);
         glUniform1i(glGetUniformLocation(paint, "uDice"), 4), glUniform1i(glGetUniformLocation(paint, "uSoftDice"), 5);
         set(paint, "uSun", sitting.now.sun), set(paint, "uSunColour", sitting.now.colour), set(paint, "uHigh", sitting.now.high), set(paint, "uLow", sitting.now.low);
-        glUniform1i(glGetUniformLocation(paint, "uSteps"), sitting.quick ? 40 : 88), set(paint, "uSpan", skySpan[k]), set(paint, "uAmount", sitting.towers), set(paint, "uAurora", sitting.aurora), set(paint, "uSkyClock", sitting.runs);
+        const bool tops = weakChip && mist > 0.0f;   // an integrated chip with mist: a few towers, and only what stands out of it
+        glUniform1i(glGetUniformLocation(paint, "uSteps"), tops ? 28 : sitting.quick ? 40 : 88), set(paint, "uFrom", tops ? 0.06f : 0.0f), set(paint, "uSpan", skySpan[k]), set(paint, "uAmount", sitting.towers), set(paint, "uAurora", sitting.aurora), set(paint, "uSkyClock", sitting.runs);
         glUniform2f(glGetUniformLocation(paint, "uSize"), static_cast<float>(skyW), static_cast<float>(skyH));
         // Where they stand: another morning, others. Far out, one here and one there.
         Rng where(hashCombine(tag("TOWR"), static_cast<std::uint64_t>(sitting.half)));
@@ -3196,7 +3318,7 @@ struct World::Impl {
             const float r = big * where.range(2500.0f, 3900.0f) * (0.70f + d / 60000.0f), h = big * where.range(7500.0f, 12000.0f);
             // Each starts to melt when it does, and its foot and its top each in their own time.
             const float late = melts.range(0.0f, 0.22f), foot = late + melts.range(0.0f, 0.14f), top = late + melts.range(0.0f, 0.14f), slow = melts.range(0.50f, 0.64f), slow2 = melts.range(0.50f, 0.64f), first = melts.range(0.0f, 0.22f);
-            if (!is) continue;
+            if (!is || (tops && j % 3)) continue;
             gone[many * 3] = clampf((sitting.melt - foot) / slow, 0.0f, 1.0f), gone[many * 3 + 1] = clampf((sitting.melt - top) / slow2, 0.0f, 1.0f), gone[many * 3 + 2] = clampf((sitting.towers - first) / 0.78f, 0.0f, 1.0f);
             t[many * 4] = std::cos(a) * d + sitting.gone, t[many * 4 + 1] = std::sin(a) * d, t[many * 4 + 2] = r, t[many * 4 + 3] = h, ++many;
         }
@@ -3223,7 +3345,20 @@ struct World::Impl {
         glActiveTexture(GL_TEXTURE0);
     }
 
-    void scene(const Frame& f, const Programs& p, const Sight& sight, const std::vector<Patch>& dry, const std::vector<Patch>& wet, float least) const {
+    // On the enlarged world: one's own aeroplane, then the smoke (that of one's own engine blows over the wings), then what of the aeroplane is seen through.
+    void own_(const Frame& f, const Programs& p) const {
+        const GLenum nearer = reversed ? GL_GREATER : GL_LESS;
+        glEnable(GL_DEPTH_TEST), glDepthMask(GL_TRUE), glDepthFunc(nearer), glDisable(GL_BLEND);
+        times.mark("own aeroplane");
+        biplaneBy(f, p.craft, p.other, false, false, 1);
+        glDepthMask(GL_FALSE), glEnable(GL_BLEND), glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+        biplaneBy(f, p.craft, p.other, false, true, 1);
+        times.mark("smoke");
+        behind(f, p.puffs, *f.sees, 1);
+        glDepthMask(GL_TRUE), glDisable(GL_BLEND), glDepthFunc(GL_LESS);
+    }
+
+    void scene(const Frame& f, const Programs& p, const Sight& sight, const std::vector<Patch>& dry, const std::vector<Patch>& wet, float least, bool bare) const {   // bare: without one's own aeroplane and the smoke
         const GLenum nearer = reversed ? GL_GREATER : GL_LESS, asNear = reversed ? GL_GEQUAL : GL_LEQUAL;
         const Vec3 mid = f.mid;
         const bool seen_ = length(f.craftAt) < 6000.0f && sight.ball(plane.at.f(), shape().reach);
@@ -3232,7 +3367,7 @@ struct World::Impl {
         for (const Rival& o : rivals) any_ = any_ || o.on;
         glEnable(GL_DEPTH_TEST), glDepthMask(GL_TRUE), glDepthFunc(nearer), glDisable(GL_BLEND);
         times.mark("biplane");
-        if (any_) biplaneBy(f, p.craft, p.other, false, false);
+        if (any_) biplaneBy(f, p.craft, p.other, false, false, bare ? 2 : 0);
         times.mark("ships, where");
         // Where they are, before what they look like: nothing hidden is worked out.
         glEnable(GL_CLIP_DISTANCE0), glEnable(GL_CLIP_DISTANCE0 + 1);
@@ -3272,9 +3407,9 @@ struct World::Impl {
                 glDrawArraysInstanced(GL_TRIANGLES, 0, k ? 24 : 72, static_cast<GLsizei>(run[j].many[k] / skip));
             }
         }
-        if (any_) biplaneBy(f, p.craft, p.other, false, true);
+        if (any_) biplaneBy(f, p.craft, p.other, false, true, bare ? 2 : 0);
         times.mark("smoke");
-        behind(f, p.puffs, sight);
+        behind(f, p.puffs, sight, bare ? 2 : 0);
         glDepthMask(GL_TRUE), glDisable(GL_BLEND), glDepthFunc(GL_LESS);
     }
 
@@ -3352,6 +3487,7 @@ bool World::flownByHand() const { return !p_->autopilot; }
 void World::watch(int which, float side, float up, float away) { p_->mode = Mode::Free, p_->still = true, p_->watched = which, p_->watchedFrom = {side * kDegree, up * kDegree, away}; }
 bool World::seated() const { return p_->seated_ && p_->mode == Mode::Biplane && !p_->perished && !p_->pilotLost; }
 void World::lifelike(bool on) { p_->lifelike = on; }
+void World::limits(int turnMost, int forceMost) { p_->turnMost = turnMost, p_->forceMost = forceMost; }
 void World::play(bool on) {
     Impl& w = *p_;
     w.playing = on, w.heavens.led = on, w.unwatch();
@@ -3588,6 +3724,10 @@ void World::jumpTo(double seconds) {
 }
 void World::fineness(float loose) { p_->loose = loose; }
 void World::picture(int level) { p_->lightAsked = std::clamp(level, 0, 2); }
+void World::upscale(int level) { p_->upscaleAsked = std::clamp(level, 0, 3); }
+void World::fog(int km) { p_->fogAsked = km; }
+void World::overlay() { times.over(); }
+void World::overlayDone(const char* what) { times.overDone(what); }
 bool World::weakChip() const { return p_->weakChip; }
 void World::onePass(bool on) {
     p_->twoAtOnce = on;

@@ -39,7 +39,8 @@ struct Bots::Bot {
 
 Bots::Bots() = default;
 Bots::~Bots() { close(); }
-void Bots::open(Air& air, match::Server& server, std::uint16_t port, const std::string& password, int skill, bool lifelike) {
+void Bots::open(Air& air, match::Server& server, std::uint16_t port, const std::string& password, int skill, bool lifelike, int turnMost, int forceMost) {
+    turnMost_ = turnMost, forceMost_ = forceMost;
     close();
     air_ = &air, server_ = &server, password_ = password, skill_ = skill, lifelike_ = lifelike, opened_.clear(), laid_.clear(), flights_.clear();
     net::resolve("127.0.0.1", port, to_);
@@ -177,7 +178,7 @@ void Bots::one(Bot& b, double now, int steps) {
     for (std::size_t k = 0; k < all.size(); ++k) if (b.others[k].on && b.others[k].plumes) lays(static_cast<int>(k), b.others[k].at, now);
     if (b.pilot.place().flags & match::Place::Plume && b.client.me() < match::kPlayers) lays(b.client.me(), b.pilot.plane().at.f(), now);
     birds(b, now);
-    b.pilot.skill(skill_), b.pilot.clouds(&clouds_), b.pilot.birds(&birds_);
+    b.pilot.skill(skill_), b.pilot.limits(turnMost_, forceMost_), b.pilot.clouds(&clouds_), b.pilot.birds(&birds_);
     for (int n = 0; n < steps; ++n) b.pilot.step(kStep, now - static_cast<double>(static_cast<float>(steps - 1 - n) * kStep), b.others, b.gifts, b.truce);
     for (const Pilot::Hit& h : b.pilot.hits) b.client.hit(h.who, h.part, h.cell, h.shell);
     for (const match::Use u : b.pilot.uses) b.client.use(u);

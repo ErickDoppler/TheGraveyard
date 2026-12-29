@@ -342,7 +342,7 @@ void Server::hello(const net::Address& from, Reader& r) {
         o.own = own, o.bot = bot, o.host = host, o.id = id, o.asked = asked, o.came = o.busy = now_, o.road = 18.0f + 70.0f * unit() * unit(), hi(o);
         o.muted = !bot && std::find(muted_.begin(), muted_.end(), id) != muted_.end();
         Writer w;
-        w.put(o.is.id), w.put(rules_.seed), w.put(static_cast<std::uint16_t>(rules_.kills)), w.put(static_cast<std::uint8_t>(rules_.headsets)), w.put(now_), w.text(cut(rules_.name, 40), 40), w.text(cut(rules_.greeting, kLineMost), kLineMost), o.talk.sure(kWelcome, w.to);
+        w.put(o.is.id), w.put(rules_.seed), w.put(static_cast<std::uint16_t>(rules_.kills)), w.put(static_cast<std::uint8_t>(rules_.headsets)), w.put(now_), w.text(cut(rules_.name, 40), 40), w.text(cut(rules_.greeting, kLineMost), kLineMost), w.put(static_cast<std::uint8_t>(std::clamp(rules_.turnMost, 30, 180))), w.put(static_cast<std::uint8_t>(std::clamp(rules_.forceMost, 0, 15))), o.talk.sure(kWelcome, w.to);
         for (const One& e : ones_) if (&e != &o && e.is.in && e.is.alive && !e.state.empty()) { Writer s; s.put(e.is.id), s.raw(e.state.data(), e.state.size()), o.talk.sure(kState, s.to); }
         o.talk.sure(kHour, said(0.0f));
         for (const Hanging& g : gifts_) { Hanging still = g; still.rise = 0.0f, o.talk.sure(kGift, said(still)); }
@@ -449,7 +449,9 @@ void Server::desk() {
             Rules r = newRules_;
             r.port = rules_.port, r.headsets = rules_.headsets, r.seed = rules_.seed, r.hour = rules_.hour, r.bans = rules_.bans, r.log = rules_.log, r.open = rules_.open, r.kills = std::clamp(r.kills, 1, 999), r.most = std::clamp(r.most, 1, kPlayers);
             if (rules_.hourStays <= 0.0 && r.hourStays > 0.0) hourAt_ = now_ + r.hourStays;
+            const bool limits = r.turnMost != rules_.turnMost || r.forceMost != rules_.forceMost;
             rules_ = std::move(r);
+            if (limits) { Writer w; w.put(static_cast<std::uint8_t>(std::clamp(rules_.turnMost, 30, 180))), w.put(static_cast<std::uint8_t>(std::clamp(rules_.forceMost, 0, 15))), all(kLimits, w.to); }
         }
     }
     const auto find = [&](std::uint64_t own) { for (std::size_t k = 0; k < ones_.size(); ++k) if (ones_[k].is.in && ones_[k].own == own) return static_cast<int>(k); return -1; };
@@ -833,6 +835,8 @@ void Client::tick(double now) {
                     const auto id = r.get<std::uint8_t>(); const auto seed = r.get<std::uint64_t>(); const auto kills = r.get<std::uint16_t>(); const bool worn = r.get<std::uint8_t>() != 0; const auto time = r.get<double>();
                     const std::string name = r.text(40), greeting = r.text(kLineMost);
                     if (r.good && id < kPlayers) serverName_ = name, greeting_ = greeting, me_ = id, seed_ = seed, kills_ = kills, headsets_ = worn, ahead_ = time - now, is_ = Is::In;
+                    const auto turn = r.get<std::uint8_t>(), force = r.get<std::uint8_t>();   // (an older server says nothing of them)
+                    turnMost_ = r.good ? turn : 165, forceMost_ = r.good ? force : 0;
                     break;
                 }
                 case kRoster: {
@@ -881,6 +885,7 @@ void Client::tick(double now) {
                     }
                     break;
                 case kOver: t.by = r.get<std::uint8_t>(); if (r.good) winner_ = t.by, told.push_back(t); break;
+                case kLimits: { const auto turn = r.get<std::uint8_t>(), force = r.get<std::uint8_t>(); if (r.good) turnMost_ = turn, forceMost_ = force, told.push_back(t); break; }
                 case kHour: t.at.x = r.get<float>(), t.at.y = r.get<float>(); if (r.good && t.at.x >= 0.0f && t.at.x < 24.0f && t.at.y >= 0.0f && t.at.y < 100.0f) told.push_back(t); break;
                 case kGift: t.part = r.get<std::uint16_t>(), t.gift = static_cast<Gift>(r.get<std::uint8_t>()), t.at.x = r.get<float>(), t.at.y = r.get<float>(), t.at.z = r.get<float>(), t.rise = r.get<float>(); if (r.good && t.gift <= Gift::Mystery && std::isfinite(t.at.x + t.at.y + t.at.z) && t.rise >= 0.0f && t.rise < 500.0f) told.push_back(t); break;
                 case kTaken: t.part = r.get<std::uint16_t>(), t.who = r.get<std::uint8_t>(), t.gift = static_cast<Gift>(r.get<std::uint8_t>()); if (r.good && t.who < kPlayers && t.gift <= Gift::Mystery) told.push_back(t); break;

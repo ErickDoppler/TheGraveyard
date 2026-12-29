@@ -996,11 +996,12 @@ int main(int argc, char** argv) {
             if (game.changed) {   // the settings, as they are now
                 game.changed = false;
                 if (game.set.picture < 0) game.set.picture = world.weakChip() ? 2 : 0;   // (not chosen yet)
+                if (game.set.upscale < 0) game.set.upscale = game.set.picture == 2 ? 3 : game.set.picture == 1 ? 1 : 0;   // (as small as light and lightest were drawn before there was a choice)
                 const game::Settings& o = game.set;
-                world.picture(o.picture);
+                world.picture(o.picture), world.upscale(o.upscale), world.fog(o.fog < 0 ? -1 : o.fog > 50 ? 0 : std::max(o.fog, 8));
                 world.fineness(o.detail == 0 ? 1.8f : o.detail == 1 ? 0.8f : 0.0f), world.fieldOfView(static_cast<float>(o.view)), world.marksWide(static_cast<float>(o.marks) * 0.01f), world.marksAre(match::markOf(o.aimMark), match::markOf(o.noseMark)), world.shakes(static_cast<float>(o.shake) * 0.01f), world.onePass(o.onePass || onePass);
                 comfort = o.comfort, mouseFlies = o.mouseFlies;
-                logMessage("graveyard: settings: wait for the screen %d, detail %d, picture %d, full screen %d, field of view %d", o.sync, o.detail, o.picture, o.full, o.view);
+                logMessage("graveyard: settings: wait for the screen %d, detail %d, picture %d, upscaling %d, fog %d, full screen %d, field of view %d", o.sync, o.detail, o.picture, o.upscale, o.fog, o.full, o.view);
                 sound.engine = static_cast<float>(o.engine) * 0.01f, sound.wind = static_cast<float>(o.wind) * 0.01f, sound.guns = static_cast<float>(o.guns) * 0.01f;
                 if (!hidden && !sized && o.full != wasFull) SDL_SetWindowFullscreen(win, wasFull = o.full);
             }
@@ -1330,7 +1331,7 @@ int main(int argc, char** argv) {
             if (asGame && game.hides()) glBindFramebuffer(GL_FRAMEBUFFER, 0), glViewport(0, 0, w, h), glClear(GL_COLOR_BUFFER_BIT);
             else world.draw(&eye, 1, w, h, &screen, fade, 0.0f);
             trail::mark("the menu and words");
-            if (asGame) glBindFramebuffer(GL_FRAMEBUFFER, 0), game.draw(w, h, false);
+            if (asGame) world.overlay(), glBindFramebuffer(GL_FRAMEBUFFER, 0), game.draw(w, h, false), world.overlayDone(game.showing().c_str());
             if (page > 0.0f) {
                 const int px = std::max(std::min(h / 45, w / 80), 11);
                 pages.set(words, words != kNoHeadset ? px * 70 : px * 36, px);

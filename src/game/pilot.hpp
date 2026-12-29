@@ -48,6 +48,7 @@ public:
     struct Hit { std::uint8_t who, part, cell; bool shell = false; };
     void is(graveyard::Air& air, int craft, int skill, std::uint64_t seed);
     void skill(int k) { skill_ = k; }
+    void limits(int turnMost, int forceMost) { turnMost_ = turnMost, forceMost_ = forceMost; }   // the server's: its own ceiling stays, a lower one of the server's counts
     void lifelike(bool on) { lifelike_ = on; }          // its aeroplane turns like a real one (flight.hpp), as everybody's in a game for headsets
     void manner(Manner m) { manner_ = m; }              // (development)
     void begin(float x, float z, const mc::Vec3* toward = nullptr);   // a whole aeroplane, near there; toward: facing the fight, shielded
@@ -114,8 +115,13 @@ private:
     const graveyard::biplane::Shape* shape_ = nullptr;
     int craft_ = 0, skill_ = kNormal;
     bool lifelike_ = false;
-    const Trained& is_() const { return trained(skill_, lifelike_); }
-    const graveyard::Able& can_() const { return lifelike_ ? graveyard::kLifelike : graveyard::kLively; }
+    int turnMost_ = graveyard::kTurnAsIs, forceMost_ = 0;
+    Trained is_() const {
+        Trained t = trained(skill_, lifelike_);
+        if (!lifelike_ && forceMost_ > 0) t.force = std::min(t.force, std::max(static_cast<float>(forceMost_), 1.5f));   // (it plans with no less than 1.5, or it would stand still)
+        return t;
+    }
+    graveyard::Able can_() const { return lifelike_ ? graveyard::kLifelike : graveyard::turning(graveyard::kLively, std::min(turnMost_, graveyard::kTurnAsIs)); }
     Manner manner_ = Manner::Centre;
     mc::Rng rng_{1};
     graveyard::Plane p_;

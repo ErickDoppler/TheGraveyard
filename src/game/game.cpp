@@ -54,6 +54,7 @@ void Game::host(bool lobby) {
     r.password = set.password, r.port = static_cast<std::uint16_t>(set.port), r.kills = set.kills, r.giftEvery = giftEvery, r.hour = static_cast<float>(set.clock) / 60.0f;
     r.seed = land_, r.headsets = wears();
     r.name = set.called.empty() ? set.name + "'s graveyard" : set.called, r.greeting = set.greeting, r.most = set.most, r.kicksToBan = set.kicks, r.slowest = set.slowest, r.talk = set.talk, r.mysteries = set.mysteries;
+    r.turnMost = set.turnmost, r.forceMost = set.gmost;
     if (const std::size_t e = file.find_last_of("/\\"); !file.empty()) { const std::string by = e == std::string::npos ? std::string() : file.substr(0, e + 1); r.bans = by + "bans.txt"; }
     r.open = [w = world_](Vec3 p) { return w->air().open(p); };
     if (!server_.start(r, &why)) { note_ = why + ". Another one can be set under Settings."; return; }
@@ -72,7 +73,7 @@ void Game::join(const std::string& to, bool lobby) {
 void Game::leave(const std::string& why) {
     const bool hosted = server_.running();
     bots_.close(), world_->company({}), client_.leave(), router_.close(), server_.stop();
-    if (in_) wasSeat_ = world_->seated(), world_->play(false), world_->lifelike(false), world_->choose(1);
+    if (in_) wasSeat_ = world_->seated(), world_->play(false), world_->lifelike(false), world_->limits(165, 0), world_->choose(1);
     amissFor_ = 0.0f, in_ = board_ = map_ = tab_ = talk_ = desk_ = false, news_.clear(), said_.clear(), quips_.clear(), line_.clear(), banning_ = 0;
     std::fill(flown_.begin(), flown_.end(), false);
     anew();   // (another land for the next match; whoever joins one gets its server's)
@@ -92,6 +93,9 @@ void Game::take() {
                 if (page_ == Page::Host || page_ == Page::Join || page_ == Page::Lobby) go(Page::Flight), cameIn_ = now_;
                 break;
             case match::kHit: world_->struckBy(t.part, static_cast<int>(t.at.x), t.by, t.at.y > 0.0f), logMessage("match: hit by %s, part %d, cell %d; %s", name(t.by).c_str(), t.part, static_cast<int>(t.at.x), world_->condition().c_str()); break;
+            case match::kLimits:
+                if (!client_.headsets()) world_->limits(client_.turnMost(), client_.forceMost()), logMessage("match: now at most %d degrees a second, %d G (0: any)", client_.turnMost(), client_.forceMost());
+                break;
             case match::kState: world_->rivalState(t.who, t.state, t.who < all.size() ? all[t.who].craft : 0); break;
             case match::kLost: {
                 const std::string who = name(t.who).empty() ? t.name : name(t.who), by = name(t.by);
@@ -170,10 +174,10 @@ void Game::frame(float dt, graveyard::Input& in, bool vr) {
     if (client_.is() == match::Client::Is::In && !in_ && !stands) note_ = "Raising the mountains ...";
     if (client_.is() == match::Client::Is::In && !in_ && stands) {
         in_ = true, note_.clear();
-        world_->craft(set.craft), world_->play(true), world_->lifelike(client_.headsets()), world_->unlook(), world_->seat(wasSeat_), world_->tone(set.tone), world_->clock(client_.serverTime(now_));
+        world_->craft(set.craft), world_->play(true), world_->lifelike(client_.headsets()), world_->limits(client_.turnMost(), client_.forceMost()), world_->unlook(), world_->seat(wasSeat_), world_->tone(set.tone), world_->clock(client_.serverTime(now_));
         if (world_->mode() != graveyard::Mode::Biplane) world_->choose(1);
-        logMessage("match: in, as %d, a game %s headsets", client_.me(), client_.headsets() ? "for" : "without");
-        if (server_.running()) bots_.open(world_->air(), server_, static_cast<std::uint16_t>(set.port), set.password, set.skill, client_.headsets());
+        logMessage("match: in, as %d, a game %s headsets; at most %d degrees a second, %d G (0: any)", client_.me(), client_.headsets() ? "for" : "without", client_.turnMost(), client_.forceMost());
+        if (server_.running()) bots_.open(world_->air(), server_, static_cast<std::uint16_t>(set.port), set.password, set.skill, client_.headsets(), client_.turnMost(), client_.forceMost());
         if (server_.running()) for (int k = 0; k < set.bots; ++k) bots_.add();
     }
     if (in_ && (page_ == Page::Host || page_ == Page::Join) && client_.me() < match::kPlayers && client_.players()[client_.me()].lobby) go(Page::Lobby);
@@ -565,7 +569,7 @@ bool Game::swatches(float y, const std::string& label, int& v) {
     if (v != was) changed = true;
     return v != was;
 }
-bool Game::number(float y, const std::string& label, int& v, int lo, int hi, int step, const char* unit) {
+bool Game::number(float y, const std::string& label, int& v, int lo, int hi, int step, const char* unit, const char* instead) {
     bool f;
     const float x = scroll_ + kRowL, a = x + kRowR, w = 420.0f;
     here(x, y, kRowW, kRowH - 4.0f, f, 1);
@@ -578,7 +582,7 @@ bool Game::number(float y, const std::string& label, int& v, int lo, int hi, int
     const float at = static_cast<float>(v - lo) / static_cast<float>(hi - lo), m = y + 25.0f;
     for (int k = 0; k <= 20; ++k) { const float b = a + w * static_cast<float>(k) / 20.0f, l = k % 5 ? 6.0f : 11.0f; ui_.line({b, m - l}, {b, m + l}, 1.4f, static_cast<float>(k) / 20.0f <= at + 0.001f ? kBrass : with(kDim, 0.7f)); }
     ui_.tri({a + w * at - 8.0f, m - 17.0f}, {a + w * at + 8.0f, m - 17.0f}, {a + w * at, m - 3.0f}, f ? kTeal : kIvory), ui_.plate(a + w * at - 1.0f, m - 6.0f, 2.0f, 20.0f, f ? kTeal : kIvory);
-    ui_.text(a + w + 30.0f, y + 9.0f, 25.0f, std::to_string(v) + unit, kIvory, 0, Ui::Strong);
+    ui_.text(a + w + 30.0f, y + 9.0f, 25.0f, instead ? std::string(instead) : std::to_string(v) + unit, kIvory, 0, Ui::Strong);
     if (v != was) changed = true;
     return v != was;
 }
@@ -738,7 +742,7 @@ void Game::options() {
     ui_.plate(x + 50.0f, 190.0f, p - 106.0f, 2.0f, kBrass);
     scroll_ = x;
     float y = 222.0f;
-    const auto row = [&] { const float r = y; y += kRowH + 6.0f; return r; };
+    const auto row = [&] { const float r = y; y += page2_ == 1 ? kRowH : kRowH + 6.0f; return r; };   // (the server's page has the most on it)
     const auto say = [&](const std::string& s) { ui_.text(x + kRowL + 18.0f, y + 4.0f, 19.0f, s, with(kGrey, 0.85f)); y += 27.0f; };
     switch (page2_) {
         case 0:
@@ -758,6 +762,11 @@ void Game::options() {
             yes(row(), "Ask the router to open the port", set.router);
             number(row(), "Computer pilots at the start", set.bots, 0, 31, 1, ""), number(row(), "People at most, with you", set.most, 2, 32, 1, ""), number(row(), "Sent away so often: banned", set.kicks, 0, 50, 1, set.kicks ? " times" : ": never");
             number(row(), "Slower than this: sent away", set.slowest, 0, 1000, 50, set.slowest ? " ms" : ": nobody"), yes(row(), "Players may write to each other", set.talk), yes(row(), "Random Powerups", set.mysteries);
+            if (!wears()) {   // (in a headset the limits are a real aeroplane's already)
+                number(row(), "Max rotation", set.turnmost, 30, 180, 5, "\xC2\xB0 a second", set.turnmost == 165 ? "165\xC2\xB0 a second, as now" : nullptr);
+                int g = set.gmost ? set.gmost : 16;
+                if (number(row(), "Max G", g, 1, 16, 1, " G", g > 15 ? "NO LIMIT" : nullptr)) set.gmost = g > 15 ? 0 : g;
+            }
             say("For the next match you start. In it, F2 has everybody who is there: mute, send away, ban.");
             break;
         }
@@ -765,7 +774,12 @@ void Game::options() {
             one(row(), "Detail of the wrecks", set.detail, {"QUICK", "FINE", "FINEST"});
             say("Finest draws every wreck exactly. Quick is for older graphics cards.");
             one(row(), "Picture", set.picture, {"FULL", "LIGHT", "LIGHTEST"});
-            say("Light and lightest draw the world smaller, with mist 10 km off, for the graphics chips of laptops. Words stay sharp. A headset always has the full picture.");
+            {
+                int fog = set.fog >= 0 ? set.fog : set.picture > 0 ? 10 : 51;
+                if (number(row(), "Fog distance", fog, 8, 51, 1, " km", fog > 50 ? "NO FOG" : nullptr)) set.fog = fog;
+            }
+            one(row(), "Upscaling (AMD FSR)", set.upscale, {"OFF", "QUALITY", "BALANCED", "SPEED"});
+            say("Nothing beyond the fog is drawn. Until you set it, the full picture has none, the light ones 10 km."), say("Upscaling draws the world smaller; your own aeroplane stays sharp. A headset has the full picture.");
             break;
         case 3:
             yes(row(), "Picture", set.full, "FULL SCREEN", "WINDOW"), yes(row(), "Wait for the screen", set.sync), number(row(), "Field of view", set.view, 40, 80, 1, "\xC2\xB0"), yes(row(), "Show pictures a second", set.rate);
@@ -1135,6 +1149,28 @@ void Game::apart() {
     const std::string left = std::to_string(std::max(static_cast<int>(std::ceil(kPatience - amissFor_)), 0));
     ui_.text(mid, y + 72.0f, 23.0f, client_.headsets() ? "Put yours on again: V. Until then it flies by itself" : "Take yours off. Until then it flies by itself", kIvory, 1);
     ui_.text(mid, y + 104.0f, 20.0f, "To the lobby in " + left + (left == "1" ? " second" : " seconds"), kGrey, 1);
+}
+std::string Game::showing() const {
+    static constexpr const char* kPages[] = {"main menu", "host", "join", "settings", "credits", "pause menu", "flight", "lobby"};
+    std::string s;
+    switch (page_) {
+        case Page::Main: s = kPages[0]; break;
+        case Page::Host: s = kPages[1]; break;
+        case Page::Join: s = kPages[2]; break;
+        case Page::Options: s = kPages[3]; break;
+        case Page::Credits: s = kPages[4]; break;
+        case Page::Pause: s = kPages[5]; break;
+        case Page::Flight: s = kPages[6]; break;
+        case Page::Lobby: s = kPages[7]; break;
+    }
+    if (map_) s += ", map";
+    if (desk_) s += ", who is here";
+    if (tab_ || board_) s += ", leaderboard";
+    if (talk_) s += ", chat";
+    int news = 0;
+    for (const auto& n : news_) news += now_ - n.at < 7.0;
+    if (news) s += ", " + std::to_string(news) + " news lines";
+    return s;
 }
 void Game::draw(int w, int h, bool vr) {
     ui_.begin(w, h, hands_, static_cast<float>(set.letters) * 0.01f);

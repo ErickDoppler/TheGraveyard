@@ -1326,6 +1326,7 @@ layout(location = 3) in vec4 aWhat;   // of what, which part, how much it moves,
 uniform mat3 uBody;
 uniform vec3 uBodyAt;                 // from uAnchor: a short way, exact
 uniform float uShade, uPixel;         // uPixel: what a pixel covers a metre off
+uniform float uFast;
 uniform vec4 uMoves;                  // ailerons, elevator, rudder, the yoke
 uniform vec2 uNod;                    // the head: to the side, up
 uniform vec3 uHinge[16], uAxis[16];   // of every part that turns, and
@@ -1397,7 +1398,8 @@ void main() {
     vNormal = uBody * n;
     vAt = uOwnAt + from;
     vRel = (uBodyAt - uHead[V]) + from;
-    gl_Position = unseen() || (of == 45 && uShade > 0.5) ? vec4(2.0, 2.0, 2.0, 1.0) : uShade > 0.5 ? uOwnSun * vec4(from, 1.0) : uTurn[V] * vec4(vRel, 1.0);
+    // (blades that spin cast no sharp shadow)
+    gl_Position = unseen() || (uShade > 0.5 && (of == 45 || (of == 19 && uFast > 0.5))) ? vec4(2.0, 2.0, 2.0, 1.0) : uShade > 0.5 ? uOwnSun * vec4(from, 1.0) : uTurn[V] * vec4(vRel, 1.0);
 }
 )";
 
@@ -1594,10 +1596,10 @@ void painted() {
     if (of == 22) {        // the propeller, going round
         float r = length(vUv), a = atan(vUv.y, vUv.x), many = uKind == 3.0 ? 2.0 : 9.0;
         if (uFast < 0.01 || r < 0.12) discard;
-        float blades = 0.5 + 0.5 * cos(many * (a - uSpin * 0.31)), w = 0.10 + 0.20 * pow(blades, 3.0) + 0.05 * wNoise(vec3(r * 40.0, a * 2.0, 1.0));
+        float blades = 0.5 + 0.5 * cos(many * (a - uSpin * 0.31)), w = 0.08 + 0.32 * blades * blades + 0.02 * wNoise(vec3(r * 40.0, a * 2.0, 1.0));
         float tip = smoothstep(0.90, 0.955, r) * smoothstep(1.0, 0.985, r);
         vec3 steel = vec3(0.32, 0.33, 0.34) * lightOn(n, sunAt(vAt, n), 1.0) * 0.9 + uSunColour * pow(max(dot(reflect(-uSun, n), v), 0.0), 6.0) * 0.12;
-        float alpha = (w * smoothstep(1.0, 0.97, r) * (1.0 - 0.45 * r) + tip * (0.22 + 0.25 * blades)) * uFast;
+        float alpha = (w * smoothstep(1.0, 0.97, r) * (1.0 - 0.45 * r) + tip * (0.16 + 0.14 * blades)) * uFast;
         fragColour = vec4(film(mix(steel, uTone * (1.2 + 1.2 * uNight), tip)), clamp(alpha, 0.0, 0.85));
         return;
     }
@@ -1892,6 +1894,8 @@ void painted() {
 }
 void main() {
     if (uSolid < 1.0 && fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715)))) > uSolid) discard;
+    // Blades that spin are not seen as themselves: they go, by degrees as the engine takes up, and the blur is what there is.
+    if (int(vOf + 0.5) == 19 && uFast > 0.01 && fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715)))) < uFast * 1.15) discard;
     painted();
     if (uGhost > 0.0) fragColour.a *= uGhost;
 }

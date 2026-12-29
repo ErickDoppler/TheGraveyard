@@ -54,6 +54,7 @@ enum Kind : std::uint8_t {
     kSting,          // client: my hornet has got that one / server: one has got you
     kLobby,          // client: I would rather sit in the lobby
     kQuip,           // one of the computer's pilots: this line of mine, to that one / server: so and so says it. Not of the chat
+    kLimits,         // server: how fast one may turn and how many G, changed while it runs
     kJoin = 40,      // client: may I? First of all with what version, and signed (kHello is how those before 0.4.0 ask: they are only told that they are too old)
     kCount           // server: this is the number to sign, and my own version
 };
@@ -117,6 +118,7 @@ struct Rules {
     int idle = 0;                                  // seconds without doing anything, the same
     bool talk = true, flood = true;                // people may write to each other; whoever writes too much is muted for a minute
     bool headsets = false;                         // a game for those who wear one, and for nobody else; without: for nobody who does
+    int turnMost = 165, forceMost = 0;             // without headsets: degrees a second at the fastest (165: as the aeroplane can), so many G at most (0: no limit)
     bool gifts = true, mysteries = true;           // the first set, the second
     std::string bans, log;                         // files: who may not come and who has been sent away how often; what has happened. Empty: nowhere
     std::function<mc::Vec3(mc::Vec3)> open;        // the open air nearest to there, if anybody can say: then nobody can take what he is not beside
@@ -286,6 +288,8 @@ public:
     float trip() const { return talk_.trip(); }
     std::uint8_t winner() const { return winner_; }
     const std::string& serverName() const { return serverName_; }
+    int turnMost() const { return turnMost_; }     // what the server allows: see Rules
+    int forceMost() const { return forceMost_; }
     const std::string& greeting() const { return greeting_; }
     std::deque<Told> told;
     // Where another one is to be drawn: a little behind the time, between the two places that are known round it. False: not known.
@@ -321,6 +325,7 @@ private:
     net::Hash number_{};
     bool numbered_ = false, placed_ = false, lobby_ = false, old_ = false, headset_ = false, headsets_ = false;
     const net::Identity* who_ = nullptr;
+    int turnMost_ = 165, forceMost_ = 0;
     std::string serverName_, greeting_;
     double probed_ = -1.0;
     int kills_ = 0;

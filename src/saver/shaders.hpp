@@ -786,6 +786,7 @@ void main() { gl_Position = vec4(vec2((gl_VertexID << 1) & 2, gl_VertexID & 2) *
 )";
 inline constexpr const char* kPaintFrag = R"(
 uniform float uSpan, uAmount, uSkyClock, uAurora;
+uniform float uFrom;         // how high up the towers begin to be painted: below that is mist, on the chips that have it
 uniform vec2 uSize;
 uniform vec4 uTower[20];     // x, z, radius, height
 uniform vec3 uMelted[20];    // how far the foot of each has melted, and its top; and how far it had grown
@@ -889,7 +890,8 @@ vec3 aurora(vec3 d) {
 void main() {
     vec2 q = gl_FragCoord.xy / uSize * vec2(6.2831853, uSpan);
     vec3 d = vec3(cos(q.y) * cos(q.x), sin(q.y), cos(q.y) * sin(q.x));
-    fragColour = uAmount > 0.0 ? towers(d) : vec4(0.0, 0.0, 0.0, 1.0);
+    float show = uFrom > 0.0 ? smoothstep(uFrom, uFrom + 0.04, q.y) : 1.0;
+    fragColour = uAmount > 0.0 && show > 0.0 ? mix(vec4(0.0, 0.0, 0.0, 1.0), towers(d), show) : vec4(0.0, 0.0, 0.0, 1.0);
     if (uAurora > 0.0 && fragColour.a > 0.01) fragColour.rgb += aurora(d) * (uAurora * fragColour.a);   // (behind what is left of them)
 }
 )";

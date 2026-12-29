@@ -59,6 +59,8 @@ public:
     void push() { pushed_ = true; }                     // any button at all, for the one who waits at the board
     std::string log() const;                            // (development)
 
+    std::string showing() const;   // (AMD testing: which panels are up, for the log)
+
 private:
     bool amiss() const { return in_ && amissFor_ > 1.5f; }   // the headset is off in a game for headsets, or on in one without
     void apart();                                       // and that is said
@@ -118,7 +120,7 @@ private:
     bool key(float x, float y, float w, float h, const std::string& s, bool strong = false);
     void field(float x, float y, float w, const std::string& label, std::string& s, std::size_t most, bool secret = false, bool digits = false);
     bool yes(float y, const std::string& label, bool& v, const char* on = "ON", const char* off = "OFF");
-    bool number(float y, const std::string& label, int& v, int lo, int hi, int step, const char* unit);
+    bool number(float y, const std::string& label, int& v, int lo, int hi, int step, const char* unit, const char* instead = nullptr);
     bool swatches(float y, const std::string& label, int& v);
     bool one(float y, const std::string& label, int& v, const std::vector<std::string>& of);
 

@@ -130,6 +130,10 @@ public:
     void fineness(float loose);                                    // (development) how many pixels a simpler form may be off by; 0: nothing is simplified
     void onePass(bool on);                                         // (development) both eyes in one pass, or one after the other
     void picture(int level);                                       // 0 full, 1 light, 2 lightest: for weaker graphics chips
+    void fog(int km);                                              // all gone in mist so far off; 0: no mist; -1: as the picture has it
+    void overlay();                        // (AMD testing) the words and panels are timed on the card too: before they are drawn,
+    void overlayDone(const char* what);    // and after, with which of them were up
+    void upscale(int level);                                       // the world drawn small and enlarged (FSR 1): 0 not, 1 quality, 2 balanced, 3 performance
     bool weakChip() const;                                         // (after start) the card is one that shares the processor's memory
 
     mc::Vec3 cameraAt() const;
@@ -142,6 +146,7 @@ public:
     // ---- the match ----
     Air& air();                                                    // the place, as the computer's pilots ask about it, from their own thread
     void company(std::vector<mc::Vec3> at);                        // where those are, once a frame: the wrecks beside them get their plates too
+    void limits(int turnMost, int forceMost);                      // without headsets, what a server allows: degrees a second (165: as it can), G (0: any)
     void lifelike(bool on);                                        // the aeroplane turns no quicker than a real one, and pulls no more G
     void play(bool on);                                            // no autopilot, no new aeroplane by itself; hits count
     void begin(float x, float z, const mc::Vec3* toward = nullptr);   // a whole one, in the open air near there; toward: there exactly, facing that, shielded

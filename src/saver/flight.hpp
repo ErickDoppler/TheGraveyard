@@ -71,6 +71,12 @@ inline mc::Vec3 follows(const mc::Basis& b, mc::Vec3 want) {
 struct Able { float roll, pitch, yaw, ease; };
 inline constexpr Able kLively{2.5f, 1.15f, 0.55f, 5.0f};       // what the game was made with: 165 degrees a second round, 76 up
 inline constexpr Able kLifelike{1.05f, 0.70f, 0.30f, 3.5f};    // where all wear headsets: 69 round, 46 up, 20 to the side, as such an aeroplane does
+inline constexpr int kTurnAsIs = 165;                     // degrees a second: what kLively's fastest, the rolling, comes to
+// A server may have it turn slower, or for players faster: `most` degrees a second at the fastest, nose up and sideways as much slower or faster.
+inline Able turning(const Able& a, int most) {
+    const float f = most <= 0 || most == kTurnAsIs ? 1.0f : static_cast<float>(most) / static_cast<float>(kTurnAsIs);
+    return {a.roll * f, a.pitch * f, a.yaw * f, a.ease};
+}
 inline constexpr float kLifelikeForce = 6.0f;                  // and nobody there is pulled harder than so many G
 // How hard a turn weighs on whoever sits in it, in G, level flight 1: `lean` is the slow way round a leaning wing carries it, radians a second.
 inline float weighs(const mc::Basis& b, mc::Vec3 rates, float speed, float lean, float share = 1.0f) {

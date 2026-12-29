@@ -456,7 +456,7 @@ void Pilot::step(float dt, double now, const std::vector<Contact>& others, const
     stick.z *= limbs;
     // a wing shot off pulls it round: one holds against that
     stick.x = clampf(stick.x - 0.9f * (damage_.lever[0] - damage_.lever[1]) * 1.36f / std::max(damage_.ailerons, 0.3f), -1.0f, 1.0f), stick.z = clampf(stick.z - 0.8f * (damage_.lift[0] - damage_.lift[1]) * 1.6f / std::max(damage_.rudder, 0.3f), -1.0f, 1.0f);
-    const Vec3 go = graveyard::flies(p_, damage_, stick, limbs, fast_, alive_, grounded_, fall_, clock_, dt, t.force, can_());
+    const Vec3 go = graveyard::flies(p_, damage_, stick, limbs, fast_, alive_, grounded_, fall_, clock_, dt, !lifelike_ && forceMost_ > 0 ? std::min(t.force, static_cast<float>(forceMost_)) : t.force, can_());
     touch(dt, go / dt);
     if (!over_) rams(dt, go / dt);
     turnsOver(p_, damage_, engine_, alive_, rng_, dt), steers(p_, dt, stick.x, stick.y, stick.z);
