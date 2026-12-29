@@ -387,12 +387,12 @@ void Game::map(float cx, float cz, float across, float x, float y, float w, floa
         ui_.plate(X(m), y, n % 5 ? 1.0f : 2.0f, h, with(kBrass, n % 5 ? 0.13f : 0.28f));
         char s[8];
         std::snprintf(s, sizeof s, "%02d", ((static_cast<int>(std::lround(m / 1000.0f)) % 100) + 100) % 100);
-        if (lively || n % 2 == 0) ui_.text(X(m) + 5.0f, y + 4.0f, 15.0f, s, with(kBrass, 0.75f), 0, Ui::Mono);
+        if ((lively || n % 2 == 0) && X(m) + 5.0f + ui_.widthOf(15.0f, s, Ui::Mono) <= x + w - 4.0f) ui_.text(X(m) + 5.0f, y + 4.0f, 15.0f, s, with(kBrass, 0.75f), 0, Ui::Mono);
     }
     for (float m = std::ceil((cz - down * 0.5f) / step) * step; m < cz + down * 0.5f; m += step) {
         const int n = static_cast<int>(std::lround(m / step));
         ui_.plate(x, Y(m), w, n % 5 ? 1.0f : 2.0f, with(kBrass, n % 5 ? 0.13f : 0.28f));
-        ui_.text(x + 5.0f, Y(m) + 2.0f, 15.0f, std::string(1, static_cast<char>('A' + ((n % 26) + 26) % 26)), with(kBrass, 0.75f), 0, Ui::Mono);
+        if (Y(m) + 2.0f + 22.0f * static_cast<float>(set.letters) * 0.01f <= y + h) ui_.text(x + 5.0f, Y(m) + 2.0f, 15.0f, std::string(1, static_cast<char>('A' + ((n % 26) + 26) % 26)), with(kBrass, 0.75f), 0, Ui::Mono);
     }
     std::vector<Vec2> named;
     for (const graveyard::Landmark& l : marks_) {
@@ -404,7 +404,9 @@ void Game::map(float cx, float cz, float across, float x, float y, float w, floa
         named.push_back(p);
         const float r = std::max(l.reach * per * 0.8f, 9.0f);
         ui_.ring(p, r, 1.4f, with(kTeal, 0.55f)), ui_.line({p.x + r * 0.7f, p.y - r * 0.7f}, {p.x + r + 12.0f, p.y - r - 12.0f}, 1.2f, with(kTeal, 0.55f));
-        ui_.text(p.x + r + 17.0f, p.y - r - 25.0f, 17.0f, upper(l.name), {0, 0, 0, 0.8f}, 0, Ui::Strong, 1.0f), ui_.text(p.x + r + 16.0f, p.y - r - 26.0f, 17.0f, upper(l.name), with(kIvory, 0.92f), 0, Ui::Strong, 1.0f);
+        const std::string called = upper(l.name);
+        const float tx = std::min(p.x + r + 16.0f, x + w - 10.0f - ui_.widthOf(17.0f, called, Ui::Strong, 1.0f)), ty = std::max(p.y - r - 26.0f, y + 4.0f);
+        ui_.text(tx + 1.0f, ty + 1.0f, 17.0f, called, {0, 0, 0, 0.8f}, 0, Ui::Strong, 1.0f), ui_.text(tx, ty, 17.0f, called, with(kIvory, 0.92f), 0, Ui::Strong, 1.0f);
     }
 }
 void Game::backdrop() {
@@ -502,7 +504,7 @@ bool Game::item(float x, float y, float w, const std::string& s, float size) {
         ui_.fade(x, y - 4.0f, w, size * 1.42f, with(kBrass, 0.42f), with(kBrass, 0.0f), true), ui_.plate(x, y - 4.0f, 5.0f, size * 1.42f, kTeal);
         for (int k = 0; k < 3; ++k) { const float a = x + w - 74.0f + 18.0f * static_cast<float>(k), m = y + size * 0.67f, l = 0.35f + 0.65f * (set.calm ? 1.0f : 0.5f + 0.5f * std::sin(time_ * 5.0f - static_cast<float>(k))); ui_.line({a, m - 9.0f}, {a + 9.0f, m}, 2.6f, with(kTeal, l)), ui_.line({a + 9.0f, m}, {a, m + 9.0f}, 2.6f, with(kTeal, l)); }
     }
-    ui_.text(x + 26.0f, y, size, s, f ? kIvory : with(kBrass, 0.92f), 0, Ui::Deco, size * 0.09f);
+    ui_.fit(x + 26.0f, y, size, s, f ? kIvory : with(kBrass, 0.92f), w - 106.0f, 0, Ui::Deco, size * 0.09f);   // (short of the arrows)
     return go_;
 }
 bool Game::key(float x, float y, float w, float h, const std::string& s, bool strong) {
@@ -511,13 +513,13 @@ bool Game::key(float x, float y, float w, float h, const std::string& s, bool st
     spots_.back().strong = strong;
     ui_.fade(x, y, w, h, f ? Vec4{0.62f, 0.46f, 0.20f, 0.98f} : strong ? Vec4{0.36f, 0.27f, 0.13f, 0.98f} : Vec4{0.09f, 0.10f, 0.10f, 0.95f}, f ? Vec4{0.38f, 0.27f, 0.11f, 0.98f} : strong ? Vec4{0.20f, 0.15f, 0.07f, 0.98f} : Vec4{0.04f, 0.045f, 0.047f, 0.95f});
     ui_.frame(x, y, w, h, 2.0f, f ? kTeal : kBrass), ui_.frame(x + 5.0f, y + 5.0f, w - 10.0f, h - 10.0f, 1.0f, with(kBrass, 0.5f));
-    ui_.text(x + w * 0.5f, y + h * 0.5f - h * 0.32f, h * 0.48f, s, f || strong ? kIvory : kBrass, 1, Ui::Deco, h * 0.05f);
+    ui_.fit(x + w * 0.5f, y + h * 0.5f - h * 0.32f, h * 0.48f, s, f || strong ? kIvory : kBrass, w - 18.0f, 1, Ui::Deco, h * 0.05f);
     return go_;
 }
 void Game::field(float x, float y, float w, const std::string& label, std::string& s, std::size_t most, bool secret, bool digits) {
     bool f;
     here(x, y, w, 74.0f, f);
-    ui_.text(x + 2.0f, y, 19.0f, label, f ? kTeal : kBrass, 0, Ui::Strong, 2.0f);
+    ui_.fit(x + 2.0f, y, 19.0f, label, f ? kTeal : kBrass, w - 4.0f, 0, Ui::Strong, 2.0f);
     ui_.plate(x, y + 28.0f, w, 44.0f, {0.0f, 0.0f, 0.0f, 0.6f}), ui_.frame(x, y + 28.0f, w, 44.0f, f ? 2.0f : 1.4f, f ? kTeal : kDim);
     if (f) {
         writing_ = true;
@@ -527,6 +529,10 @@ void Game::field(float x, float y, float w, const std::string& label, std::strin
     }
     std::string shown = s;
     if (secret) { shown.clear(); for (const char c : s) if ((static_cast<unsigned char>(c) & 0xC0) != 0x80) shown += "\xE2\x80\xA2"; }
+    while (!shown.empty() && ui_.widthOf(27.0f, shown, Ui::Text, 1.0f) > w - 28.0f) {   // (longer than the field: its end while it is written, else its beginning)
+        if (f) { shown.erase(0, 1); while (!shown.empty() && (static_cast<unsigned char>(shown[0]) & 0xC0) == 0x80) shown.erase(0, 1); }
+        else { while (!shown.empty() && (static_cast<unsigned char>(shown.back()) & 0xC0) == 0x80) shown.pop_back(); if (!shown.empty()) shown.pop_back(); }
+    }
     const float l = shown.empty() ? 0.0f : ui_.text(x + 14.0f, y + 33.0f, 27.0f, shown, kIvory, 0, Ui::Text, 1.0f);
     if (f && (set.calm || std::fmod(time_, 1.0f) < 0.6f)) ui_.plate(x + 14.0f + l, y + 36.0f, 2.0f, 28.0f, kTeal);
 }
@@ -538,12 +544,12 @@ bool Game::one(float y, const std::string& label, int& v, const std::vector<std:
     const bool go_ = here(x, y, kRowW, kRowH - 4.0f, f, 1);
     const int n = static_cast<int>(of.size()), was = v;
     if (f) ui_.fade(x, y, kRowW, kRowH - 4.0f, with(kBrass, 0.20f), with(kBrass, 0.02f), true), ui_.plate(x, y, 4.0f, kRowH - 4.0f, kTeal);
-    ui_.text(x + 18.0f, y + 9.0f, 25.0f, label, f ? kIvory : kGrey, 0, Ui::Text, 0.5f);
+    ui_.fit(x + 18.0f, y + 9.0f, 25.0f, label, f ? kIvory : kGrey, kRowR - 30.0f, 0, Ui::Text, 0.5f);
     const float w = std::min((kRowW - kRowR - 10.0f) / static_cast<float>(n), 190.0f);
     for (int k = 0; k < n; ++k) {
         const float a = x + kRowR + w * static_cast<float>(k);
         ui_.plate(a, y + 7.0f, w - 8.0f, 36.0f, k == v ? with(kBrass, 0.85f) : Vec4{0.0f, 0.0f, 0.0f, 0.5f}), ui_.frame(a, y + 7.0f, w - 8.0f, 36.0f, 1.2f, kDim);
-        ui_.text(a + (w - 8.0f) * 0.5f, y + 12.0f, 20.0f, of[static_cast<std::size_t>(k)], k == v ? kInk : kGrey, 1, Ui::Strong, 1.0f);
+        ui_.fit(a + (w - 8.0f) * 0.5f, y + 12.0f, 20.0f, of[static_cast<std::size_t>(k)], k == v ? kInk : kGrey, w - 18.0f, 1, Ui::Strong, 1.0f);
         if (f && ui_.hands.click && ui_.hands.x >= a && ui_.hands.x < a + w) v = k;
     }
     if (f && ui_.hands.along) v = std::clamp(v + ui_.hands.along, 0, n - 1);
@@ -558,7 +564,7 @@ bool Game::swatches(float y, const std::string& label, int& v) {
     const bool go_ = here(x, y, kRowW, kRowH - 4.0f, f, 1);
     const int was = v;
     if (f) ui_.fade(x, y, kRowW, kRowH - 4.0f, with(kBrass, 0.20f), with(kBrass, 0.02f), true), ui_.plate(x, y, 4.0f, kRowH - 4.0f, kTeal);
-    ui_.text(x + 18.0f, y + 9.0f, 25.0f, label, f ? kIvory : kGrey, 0, Ui::Text, 0.5f);
+    ui_.fit(x + 18.0f, y + 9.0f, 25.0f, label, f ? kIvory : kGrey, kRowR - 30.0f, 0, Ui::Text, 0.5f);
     for (int k = 0; k < match::kMarkMany; ++k) {
         const float a = x + kRowR + w * static_cast<float>(k), up = k == v ? 5.0f : 0.0f;
         ui_.fade(a, y + 11.0f - up, w - 6.0f, 28.0f + 2.0f * up, four(match::markOf(k)), four(match::markOf(k) * 0.75f)), ui_.frame(a, y + 11.0f - up, w - 6.0f, 28.0f + 2.0f * up, k == v ? 2.6f : 1.2f, k == v ? f ? kTeal : kIvory : kDim);
@@ -575,14 +581,14 @@ bool Game::number(float y, const std::string& label, int& v, int lo, int hi, int
     here(x, y, kRowW, kRowH - 4.0f, f, 1);
     const int was = v;
     if (f) ui_.fade(x, y, kRowW, kRowH - 4.0f, with(kBrass, 0.20f), with(kBrass, 0.02f), true), ui_.plate(x, y, 4.0f, kRowH - 4.0f, kTeal);
-    ui_.text(x + 18.0f, y + 9.0f, 25.0f, label, f ? kIvory : kGrey, 0, Ui::Text, 0.5f);
+    ui_.fit(x + 18.0f, y + 9.0f, 25.0f, label, f ? kIvory : kGrey, kRowR - 30.0f, 0, Ui::Text, 0.5f);
     if (f && ui_.hands.down && ui_.hands.x > a - 14.0f && ui_.hands.x < a + w + 14.0f) v = lo + static_cast<int>(std::lround(clampf((ui_.hands.x - a) / w, 0.0f, 1.0f) * static_cast<float>(hi - lo) / static_cast<float>(step))) * step;
     if (f && ui_.hands.along) v += ui_.hands.along * step;
     v = std::clamp(v, lo, hi);
     const float at = static_cast<float>(v - lo) / static_cast<float>(hi - lo), m = y + 25.0f;
     for (int k = 0; k <= 20; ++k) { const float b = a + w * static_cast<float>(k) / 20.0f, l = k % 5 ? 6.0f : 11.0f; ui_.line({b, m - l}, {b, m + l}, 1.4f, static_cast<float>(k) / 20.0f <= at + 0.001f ? kBrass : with(kDim, 0.7f)); }
     ui_.tri({a + w * at - 8.0f, m - 17.0f}, {a + w * at + 8.0f, m - 17.0f}, {a + w * at, m - 3.0f}, f ? kTeal : kIvory), ui_.plate(a + w * at - 1.0f, m - 6.0f, 2.0f, 20.0f, f ? kTeal : kIvory);
-    ui_.text(a + w + 30.0f, y + 9.0f, 25.0f, instead ? std::string(instead) : std::to_string(v) + unit, kIvory, 0, Ui::Strong);
+    ui_.fit(a + w + 30.0f, y + 9.0f, 25.0f, instead ? std::string(instead) : std::to_string(v) + unit, kIvory, kRowW + 40.0f - kRowR - w - 30.0f, 0, Ui::Strong);
     if (v != was) changed = true;
     return v != was;
 }
@@ -612,7 +618,7 @@ void Game::mainPage() {
     // the sheet's own legend
     const float lx = ui_.wide() - 400.0f;
     lacquer(lx, 880.0f, 340.0f, 140.0f, 0.82f);
-    ui_.text(lx + 34.0f, 898.0f, 21.0f, "SHEET 7  \xC2\xB7  THE GRAVEYARD", kBrass, 0, Ui::Strong, 1.0f), ui_.text(lx + 34.0f, 928.0f, 17.0f, "Wrecks as last seen from the air", kGrey), ui_.text(lx + 34.0f, 950.0f, 17.0f, "Heights in metres, lines every 10", kGrey);
+    ui_.fit(lx + 34.0f, 898.0f, 21.0f, "SHEET 7  \xC2\xB7  THE GRAVEYARD", kBrass, 270.0f, 0, Ui::Strong, 1.0f), ui_.fit(lx + 34.0f, 928.0f, 17.0f, "Wrecks as last seen from the air", kGrey, 286.0f), ui_.fit(lx + 34.0f, 950.0f, 17.0f, "Heights in metres, lines every 10", kGrey, 286.0f);
     const float km = 2000.0f * ui_.wide() / 21000.0f;
     ui_.plate(lx + 34.0f, 984.0f, km * 0.5f, 6.0f, kBrass), ui_.frame(lx + 34.0f, 984.0f, km, 6.0f, 1.2f, kBrass), ui_.text(lx + 44.0f + km, 974.0f, 17.0f, "2 km", kIvory);
     if (hands_.back) focus_ = 4;
@@ -671,7 +677,7 @@ void Game::flipClock(float x, float y) {
         if (f) for (const float s : {-1.0f, 1.0f}) { const float e = mid + s * (kCardH * 0.5f - 10.0f); ui_.tri({m, e + s * 6.0f}, {m - 9.0f, e - s * 4.0f}, {m + 9.0f, e - s * 4.0f}, kTeal); }
     }
     for (const float d : {-24.0f, 24.0f}) ui_.disc({x + 32.0f + kCardW + 11.0f, mid + d}, 4.0f, kBrass);
-    ui_.text(x + kW * 0.5f, y + 236.0f, 17.0f, "Up, down, the wheel, or a click", kGrey, 1);
+    ui_.fit(x + kW * 0.5f, y + 236.0f, 17.0f, "Up, down, the wheel, or a click", kGrey, kW - 36.0f, 1);
 }
 float Game::chooses(float x, float at, float p) {
     // who flies
@@ -682,7 +688,7 @@ float Game::chooses(float x, float at, float p) {
         bool f = false;
         if (built && here(cx, at, cw - 10.0f, 74.0f, f) | (f && led_ && set.craft != k)) set.craft = k, changed = true, world_->craft(k);   // (the arrows choose as they go)
         ui_.fade(cx, at, cw - 10.0f, 74.0f, mine ? with(kBrass, 0.50f) : Vec4{0.05f, 0.055f, 0.06f, 0.9f}, mine ? with(kBrass, 0.22f) : Vec4{0.02f, 0.025f, 0.03f, 0.9f}), ui_.frame(cx, at, cw - 10.0f, 74.0f, f ? 2.4f : 1.4f, f ? kTeal : built ? kBrass : with(kDim, 0.6f));
-        ui_.text(cx + (cw - 10.0f) * 0.5f, at + 12.0f, 22.0f, kCrafts[k].who, built ? kIvory : with(kGrey, 0.55f), 1, Ui::Deco, 1.0f), ui_.text(cx + (cw - 10.0f) * 0.5f, at + 42.0f, 16.0f, kCrafts[k].what, mine ? kTeal : kGrey, 1);
+        ui_.fit(cx + (cw - 10.0f) * 0.5f, at + 12.0f, 22.0f, kCrafts[k].who, built ? kIvory : with(kGrey, 0.55f), cw - 20.0f, 1, Ui::Deco, 1.0f), ui_.fit(cx + (cw - 10.0f) * 0.5f, at + 42.0f, 16.0f, kCrafts[k].what, mine ? kTeal : kGrey, cw - 20.0f, 1);
     }
     at += 92.0f;
     // the colour
@@ -713,9 +719,10 @@ void Game::hangar(bool joining) {
     at = chooses(x, at, p);
     if (!joining) flipClock(w - 414.0f, 232.0f);
     const bool busy = looked_.valid() || client_.is() == match::Client::Is::Joining;
-    ui_.text(x + 46.0f, at - 4.0f, 21.0f, std::string("Pilot: ") + set.name, kIvory);
-    if (!note_.empty()) ui_.text(x + 46.0f, at + 68.0f, 21.0f, note_, busy ? kTeal : kRed);   // (under the buttons: it may be long)
-    ui_.text(x + 46.0f, at + 26.0f, 21.0f, joining ? "The password is the one under Settings" : "Port " + std::to_string(set.port) + ",  " + (set.password.empty() ? "no password" : "with a password") + ",  " + std::to_string(set.kills) + (set.kills == 1 ? " kill wins" : " kills win"), kGrey);
+    const float beside = p - 962.0f;                   // (up to the first button)
+    ui_.fit(x + 46.0f, at - 4.0f, 21.0f, std::string("Pilot: ") + set.name, kIvory, beside);
+    if (!note_.empty()) ui_.fit(x + 46.0f, at + 68.0f, 21.0f, note_, busy ? kTeal : kRed, p - 92.0f);   // (under the buttons: it may be long)
+    ui_.fit(x + 46.0f, at + 26.0f, 21.0f, joining ? "Password: the one in Settings" : "Port " + std::to_string(set.port) + ",  " + (set.password.empty() ? "no password" : "with a password") + ",  " + std::to_string(set.kills) + (set.kills == 1 ? " kill wins" : " kills win"), kGrey, beside);
     if (key(x + p - 470.0f - 220.0f - 210.0f, at, 190.0f, 58.0f, "BACK") || hands_.back) { if (busy) leave(); else go(Page::Main); note_.clear(); return; }
     if (key(x + p - 470.0f, at, 424.0f, 58.0f, busy ? "ONE MOMENT ..." : "TO THE GRAVEYARDS  >", true) && !busy) { if (joining) join(set.server, false); else host(false); }
     if (key(x + p - 470.0f - 220.0f, at, 200.0f, 58.0f, "LOBBY FIRST") && !busy) { if (joining) join(set.server, true); else host(true); }
@@ -737,13 +744,13 @@ void Game::options() {
         const bool was = page2_ == k;
         if (here(a, 142.0f, tw - 6.0f, 46.0f, f, 1)) page2_ = k;
         ui_.fade(a, 142.0f, tw - 6.0f, 46.0f, was ? with(kBrass, 0.9f) : Vec4{0.06f, 0.065f, 0.07f, 1.0f}, was ? Vec4{0.52f, 0.39f, 0.19f, 1.0f} : Vec4{0.025f, 0.03f, 0.032f, 1.0f}), ui_.frame(a, 142.0f, tw - 6.0f, 46.0f, f ? 2.4f : 1.2f, f ? kTeal : kDim);
-        ui_.text(a + (tw - 6.0f) * 0.5f, 153.0f, 18.0f, tabs[k], was ? kInk : f ? kIvory : kBrass, 1, Ui::Deco, 1.0f);
+        ui_.fit(a + (tw - 6.0f) * 0.5f, 153.0f, 18.0f, tabs[k], was ? kInk : f ? kIvory : kBrass, tw - 18.0f, 1, Ui::Deco, 1.0f);
     }
     ui_.plate(x + 50.0f, 190.0f, p - 106.0f, 2.0f, kBrass);
     scroll_ = x;
     float y = 222.0f;
     const auto row = [&] { const float r = y; y += page2_ == 1 ? kRowH : kRowH + 6.0f; return r; };   // (the server's page has the most on it)
-    const auto say = [&](const std::string& s) { ui_.text(x + kRowL + 18.0f, y + 4.0f, 19.0f, s, with(kGrey, 0.85f)); y += 27.0f; };
+    const auto say = [&](const std::string& s) { for (const std::string& r : folded(s, 19.0f, p - 2.0f * kRowL - 40.0f, 0.0f)) ui_.text(x + kRowL + 18.0f, y + 4.0f, 19.0f, r, with(kGrey, 0.85f)), y += 27.0f; };
     switch (page2_) {
         case 0:
             field(x + 78.0f, y, 500.0f, "PLAYER'S NAME", set.name, 20), field(x + 606.0f, y, 500.0f, "PASSWORD", set.password, 48, true), y += 98.0f;
@@ -763,7 +770,7 @@ void Game::options() {
             number(row(), "Computer pilots at the start", set.bots, 0, 31, 1, ""), number(row(), "People at most, with you", set.most, 2, 32, 1, ""), number(row(), "Sent away so often: banned", set.kicks, 0, 50, 1, set.kicks ? " times" : ": never");
             number(row(), "Slower than this: sent away", set.slowest, 0, 1000, 50, set.slowest ? " ms" : ": nobody"), yes(row(), "Players may write to each other", set.talk), yes(row(), "Random Powerups", set.mysteries);
             if (!wears()) {   // (in a headset the limits are a real aeroplane's already)
-                number(row(), "Max rotation", set.turnmost, 30, 180, 5, "\xC2\xB0 a second", set.turnmost == 165 ? "165\xC2\xB0 a second, as now" : nullptr);
+                number(row(), "Max rotation", set.turnmost, 30, 180, 5, "\xC2\xB0/s", set.turnmost == 165 ? "165\xC2\xB0/s, as now" : nullptr);
                 int g = set.gmost ? set.gmost : 16;
                 if (number(row(), "Max G", g, 1, 16, 1, " G", g > 15 ? "NO LIMIT" : nullptr)) set.gmost = g > 15 ? 0 : g;
             }
@@ -796,7 +803,7 @@ void Game::options() {
             number(row(), "Mouse, flying", set.aim, 20, 300, 5, " %"), number(row(), "Mouse, looking round", set.look, 20, 300, 5, " %"), yes(row(), "Mouse up and down", set.turnedOver, "TURNED OVER", "AS IT IS");
             y += 8.0f;
             const char* const keys[][4] = {{"Shoot", "Left button, Space", "Map", "J"}, {"Flares", "Right button, C", "Leaderboard", "Tab"}, {"Smoke", "Middle button, Ctrl", "Pilot's seat / outside", "1"}, {"Power", set.mouseFlies ? "W / S" : "Q / E", "Mouse or keyboard flies", "M"}, {"Roll", set.mouseFlies ? "Q / E" : "A / D", "Faster", "Shift"}, {"Tail", set.mouseFlies ? "A / D" : "Z / X", "Pads, sticks, headset", "F1, twice"}, {"Zoom", "Wheel, in the seat", "Camera nearer, further", "Wheel, outside"}, {"Computer pilots", "F5 more, F6 less", "An hour on, alone", "T"}, {"Write to the others", "F4", "Look after the server", "F2"}};
-            for (const auto& k : keys) { for (int j = 0; j < 2; ++j) ui_.text(x + 78.0f + 530.0f * static_cast<float>(j), y, 22.0f, k[j * 2], kGrey), ui_.text(x + 78.0f + 250.0f + 530.0f * static_cast<float>(j), y, 22.0f, k[j * 2 + 1], kIvory, 0, Ui::Strong); y += 34.0f; }
+            for (const auto& k : keys) { for (int j = 0; j < 2; ++j) ui_.fit(x + 78.0f + 530.0f * static_cast<float>(j), y, 22.0f, k[j * 2], kGrey, 258.0f), ui_.fit(x + 78.0f + 270.0f + 530.0f * static_cast<float>(j), y, 22.0f, k[j * 2 + 1], kIvory, j ? 284.0f : 244.0f, 0, Ui::Strong); y += 34.0f; }
             break;
         }
         case 6: number(row(), "Everything", set.loud, 0, 100, 5, " %"), number(row(), "Engine", set.engine, 0, 100, 5, " %"), number(row(), "Wind", set.wind, 0, 100, 5, " %"), number(row(), "Guns and crashes", set.guns, 0, 100, 5, " %"); break;
@@ -832,7 +839,7 @@ void Game::pause() {
     int go_ = hands_.back ? 0 : -1;
     for (int k = 0; k < 5; ++k) if (item(x + 34.0f, y + 276.0f + 72.0f * static_cast<float>(k), p - 68.0f, all[k], 29.0f)) go_ = k;
     const char* const says[] = {"The match goes on meanwhile.", "Out of the air: another aeroplane, and talk.", "Player, graphics, controls, sound ...", host_ ? "Ends the match for everybody." : "Leaves this match for the main menu.", host_ ? "Ends the match for everybody, and the program." : "Leaves this match, and ends the program."};
-    ui_.text(m, y + h - 88.0f, 19.0f, says[std::clamp(focus_, 0, 4)], kGrey, 1);
+    ui_.fit(m, y + h - 88.0f, 19.0f, says[std::clamp(focus_, 0, 4)], kGrey, p - 48.0f, 1);
     if (go_ == 0) go(Page::Flight); else if (go_ == 1) client_.lobby(), lostAt_ = -1.0, board_ = false, go(Page::Lobby); else if (go_ == 2) back_ = Page::Pause, go(Page::Options); else if (go_ == 3) leave(); else if (go_ == 4) quits = true;
 }
 void Game::board(float left, float p, float top, float tall) {   // left below 0: alone, in the middle, as tall as it needs
@@ -844,7 +851,7 @@ void Game::board(float left, float p, float top, float tall) {   // left below 0
     lacquer(x, y, p, h, 0.88f);
     const bool over = overAt_ > 0.0, lost = lostAt_ > 0.0;
     title(mid, y + 22.0f, over ? "THE MATCH IS WON" : "THE MATCH", 42.0f);
-    ui_.text(mid, y + 82.0f, 24.0f, over ? "BY " + upper(winner_) : lost ? upper(lostTo_) : (client_.killsToWin() == 1 ? std::string("1 KILL WINS") : std::to_string(client_.killsToWin()) + " KILLS WIN") + (client_.headsets() ? "  \xC2\xB7  HEADSETS ONLY" : ""), over ? kTeal : lost ? kRed : kBrass, 1, Ui::Strong, 2.0f);
+    ui_.fit(mid, y + 82.0f, 24.0f, over ? "BY " + upper(winner_) : lost ? upper(lostTo_) : (client_.killsToWin() == 1 ? std::string("1 KILL WINS") : std::to_string(client_.killsToWin()) + " KILLS WIN") + (client_.headsets() ? "  \xC2\xB7  HEADSETS ONLY" : ""), over ? kTeal : lost ? kRed : kBrass, p - 90.0f, 1, Ui::Strong, 2.0f);
     const float s = p / 940.0f, c[5] = {x + 50.0f, x + 118.0f, x + 610.0f * s, x + 740.0f * s, x + p - 60.0f};
     float at = y + 128.0f;
     ui_.text(c[1], at, 18.0f, "PILOT", kDim, 0, Ui::Strong, 2.0f), ui_.text(c[2], at, 18.0f, "KILLS", kDim, 2, Ui::Strong, 2.0f), ui_.text(c[3], at, 18.0f, "LOST", kDim, 2, Ui::Strong, 2.0f), ui_.text(c[4], at, 18.0f, "DELAY, MS", kDim, 2, Ui::Strong, 2.0f);
@@ -857,10 +864,10 @@ void Game::board(float left, float p, float top, float tall) {   // left below 0
         const Vec4 col = me ? kIvory : q.alive ? Vec4{0.80f, 0.77f, 0.68f, 1.0f} : with(kGrey, 0.6f);
         const float ty = at + (rh - size * 1.3f) * 0.5f - 1.0f;
         ui_.text(c[0] + 22.0f, ty, size, std::to_string(k + 1), kDim, 2, Ui::Strong), ui_.plate(c[0] + 36.0f, at + rh * 0.22f, 10.0f, rh * 0.52f, four(match::toneOf(q.tone)));
-        ui_.text(c[1], ty, size, q.name, col), ui_.text(c[2], ty, size, std::to_string(q.kills), col, 2, Ui::Strong), ui_.text(c[3], ty, size, std::to_string(q.deaths), col, 2), ui_.text(c[4], ty, size, std::to_string(q.trip), with(col, 0.8f), 2);
+        ui_.fit(c[1], ty, size, q.name, col, c[2] - c[1] - 90.0f), ui_.text(c[2], ty, size, std::to_string(q.kills), col, 2, Ui::Strong), ui_.text(c[3], ty, size, std::to_string(q.deaths), col, 2), ui_.text(c[4], ty, size, std::to_string(q.trip), with(col, 0.8f), 2);
     }
     if (over) ui_.text(mid, at + 18.0f, 22.0f, "A new match in " + std::to_string(std::max(static_cast<int>(std::ceil(10.0 - (now_ - overAt_))), 0)), kIvory, 1);
-    else if (page_ == Page::Flight && lost && now_ - lostAt_ > 1.0) ui_.text(mid, at + 18.0f, 24.0f, "MOUSE BUTTON OR SPACE: BACK INTO THE FIGHT", with(kTeal, set.calm ? 1.0f : 0.65f + 0.35f * std::sin(time_ * 5.0f)), 1, Ui::Strong, 2.0f);
+    else if (page_ == Page::Flight && lost && now_ - lostAt_ > 1.0) ui_.fit(mid, at + 18.0f, 24.0f, "MOUSE BUTTON OR SPACE: BACK INTO THE FIGHT", with(kTeal, set.calm ? 1.0f : 0.65f + 0.35f * std::sin(time_ * 5.0f)), p - 90.0f, 1, Ui::Strong, 2.0f);
 }
 // ==== what is said ====
 std::vector<std::string> Game::folded(const std::string& s, float size, float w, float first) {
@@ -893,7 +900,7 @@ void Game::talks() {
 void Game::talkPanel(float x, float y, float w, float h, bool writes) {
     constexpr float size = 22.0f, step = 29.0f;
     lacquer(x, y, w, h, 0.90f);
-    ui_.text(x + 34.0f, y + 24.0f, 20.0f, client_.serverName().empty() ? std::string("WHAT IS SAID") : upper(client_.serverName()), kBrass, 0, Ui::Deco, 2.0f), ui_.plate(x + 34.0f, y + 54.0f, w - 68.0f, 1.6f, kDim);
+    ui_.fit(x + 34.0f, y + 24.0f, 20.0f, client_.serverName().empty() ? std::string("WHAT IS SAID") : upper(client_.serverName()), kBrass, w - 68.0f, 0, Ui::Deco, 2.0f), ui_.plate(x + 34.0f, y + 54.0f, w - 68.0f, 1.6f, kDim);
     if (writes) {
         talks();
         if (hands_.enter && (page_ != Page::Lobby || !line_.empty())) { hands_.enter = ui_.hands.enter = false; if (line_.find_first_not_of(' ') != std::string::npos) client_.say(line_); line_.clear(); if (page_ != Page::Lobby) talk_ = false; }
@@ -904,7 +911,7 @@ void Game::talkPanel(float x, float y, float w, float h, bool writes) {
         while (ui_.widthOf(size + 1.0f, shown, Ui::Text) > w - 90.0f && !shown.empty()) { shown.erase(0, 1); while (!shown.empty() && (static_cast<unsigned char>(shown[0]) & 0xC0) == 0x80) shown.erase(0, 1); }
         const float l = shown.empty() ? 0.0f : ui_.text(x + 42.0f, a + 7.0f, size + 1.0f, shown, kIvory);
         if (set.calm || std::fmod(time_, 1.0f) < 0.6f) ui_.plate(x + 43.0f + l, a + 8.0f, 2.0f, 28.0f, kTeal);
-        if (line_.empty()) ui_.text(x + 52.0f, a + 9.0f, 19.0f, page_ == Page::Lobby ? "Write to everybody, here and in the air.  Enter sends it" : "Write to everybody.  Enter sends it, Esc closes this", with(kGrey, 0.75f));
+        if (line_.empty()) ui_.fit(x + 52.0f, a + 9.0f, 19.0f, page_ == Page::Lobby ? "Write to everybody, here and in the air.  Enter sends it" : "Write to everybody.  Enter sends it, Esc closes this", with(kGrey, 0.75f), w - 96.0f);
     } else ui_.text(x + w * 0.5f, y + h - 56.0f, 19.0f, "F4  WRITES", with(kTeal, 0.8f), 1, Ui::Strong, 2.0f);
     float at = y + h - (writes ? 84.0f : 72.0f);
     for (std::size_t k = said_.size(); k-- > 0;) {
@@ -919,13 +926,15 @@ void Game::talkPanel(float x, float y, float w, float h, bool writes) {
 }
 float Game::newLines(float x, float y) {
     constexpr float size = 24.0f, step = 31.0f;
-    const float w = std::min(ui_.wide() * 0.52f, 1000.0f);
+    const float strip = (ui_.wide() - 1012.0f) * 0.5f - 44.0f;   // (what the map leaves at its side: too little on a narrow picture)
+    if (map_ && strip < 300.0f) return y;
+    const float w = map_ ? strip : std::min(ui_.wide() * 0.52f, 1000.0f);
     std::vector<const Said*> v;
     for (std::size_t k = said_.size(); k-- > 0 && v.size() < 5;) if (!said_[k].old && now_ - said_[k].at < 10.0) v.push_back(&said_[k]); else break;
     for (std::size_t k = v.size(); k-- > 0;) {
         const Said& s = *v[k];
         const float a = clampf(static_cast<float>(s.at + 10.0 - now_), 0.0f, 1.0f), n = ui_.widthOf(size, s.name + ":  ", Ui::Strong);
-        const auto lit = [&](float at, float h, const std::string& t, Vec4 c, Ui::Face f) { ui_.text(at + 1.5f, h + 1.5f, size, t, {0, 0, 0, 0.8f * a}, 0, f), ui_.text(at, h, size, t, with(c, a), 0, f); };
+        const auto lit = [&](float at, float h, const std::string& t, Vec4 c, Ui::Face f) { ui_.fit(at + 1.5f, h + 1.5f, size, t, {0, 0, 0, 0.8f * a}, w, 0, f), ui_.fit(at, h, size, t, with(c, a), w, 0, f); };   // (a long name beside the map)
         lit(x, y, s.name + ":", s.c, Ui::Strong);
         const std::vector<std::string> rows = folded(s.text, size, w, n);
         for (std::size_t r = 0; r < rows.size(); ++r, y += step) if (!rows[r].empty()) lit(x + (r ? 0.0f : n), y, rows[r], kIvory, Ui::Text);
@@ -937,9 +946,11 @@ void Game::quips() {
     constexpr float size = 25.0f, step = 32.0f, stays = 6.0f;
     float y = 24.0f;
     for (const Said& s : quips_) {
-        const float a = clampf(static_cast<float>(s.at + static_cast<double>(stays) - now_), 0.0f, 1.0f), n = ui_.widthOf(size, s.name + ":  ", Ui::Strong), x = (ui_.wide() - n - ui_.widthOf(size, s.text)) * 0.5f;
+        const float a = clampf(static_cast<float>(s.at + static_cast<double>(stays) - now_), 0.0f, 1.0f);
         if (a <= 0.0f) continue;
-        const auto lit = [&](float at, const std::string& t, Vec4 c, Ui::Face f) { ui_.text(at + 1.5f, y + 1.5f, size, t, {0, 0, 0, 0.8f * a}, 0, f), ui_.text(at, y, size, t, with(c, a), 0, f); };
+        const float whole = ui_.widthOf(size, s.name + ":  ", Ui::Strong) + ui_.widthOf(size, s.text), fits = size * std::min(1.0f, (ui_.wide() - 40.0f) / whole);
+        const float n = ui_.widthOf(fits, s.name + ":  ", Ui::Strong), x = (ui_.wide() - n - ui_.widthOf(fits, s.text)) * 0.5f;
+        const auto lit = [&](float at, const std::string& t, Vec4 c, Ui::Face f) { ui_.text(at + 1.5f, y + 1.5f, fits, t, {0, 0, 0, 0.8f * a}, 0, f), ui_.text(at, y, fits, t, with(c, a), 0, f); };
         lit(x, s.name + ":", s.c, Ui::Strong), lit(x + n, s.text, kIvory, Ui::Text), y += step;
     }
 }
@@ -960,8 +971,8 @@ void Game::lobby() {
     for (const match::Player& q : all) {
         const bool me = q.id == client_.me();
         if (me) ui_.fade(x + 30.0f, at, l - 60.0f, rh - 2.0f, with(kBrass, 0.40f), with(kBrass, 0.10f), true);
-        ui_.plate(x + 38.0f, at + rh * 0.2f, 10.0f, rh * 0.55f, four(match::toneOf(q.tone))), ui_.text(x + 60.0f, at + (rh - size * 1.3f) * 0.5f, size, q.name, me ? kIvory : Vec4{0.80f, 0.77f, 0.68f, 1.0f});
-        ui_.text(x + l - 38.0f, at + (rh - size * 1.3f) * 0.5f, size, q.lobby ? std::string("in the lobby") : std::to_string(q.kills) + " / " + std::to_string(client_.killsToWin()) + (q.alive ? "" : ", lost"), q.lobby ? kTeal : kGrey, 2);
+        ui_.plate(x + 38.0f, at + rh * 0.2f, 10.0f, rh * 0.55f, four(match::toneOf(q.tone))), ui_.fit(x + 60.0f, at + (rh - size * 1.3f) * 0.5f, size, q.name, me ? kIvory : Vec4{0.80f, 0.77f, 0.68f, 1.0f}, l - 268.0f);
+        ui_.fit(x + l - 38.0f, at + (rh - size * 1.3f) * 0.5f, size, q.lobby ? std::string("in the lobby") : std::to_string(q.kills) + " / " + std::to_string(client_.killsToWin()) + (q.alive ? "" : ", lost"), q.lobby ? kTeal : kGrey, 160.0f, 2);
         at += rh;
     }
     talkPanel(x + l + 20.0f, y, p - l - 20.0f, h, true);
@@ -970,8 +981,14 @@ void Game::lobby() {
     const float down = chooses(a, b + 26.0f, q);
     std::string s = client_.greeting();
     if (server_.running() && s.empty()) { for (const std::string& o : own_) s += (s.empty() ? "On this network:  " : ", ") + o; s += "   port " + std::to_string(set.port); }
-    if (server_.running()) ui_.text(a + 46.0f, down + 26.0f, 18.0f, "F5 brings a computer pilot, F6 sends one away", kGrey);
-    ui_.text(a + 46.0f, down, 20.0f, s, kIvory);
+    float under = down;
+    {   // (what everybody is told may be long: beside the buttons, in as many lines as it needs)
+        float size = 20.0f;
+        std::vector<std::string> rows = folded(s, size, q - 756.0f, 0.0f);
+        while (rows.size() > 3 && size > 12.0f) size -= 2.0f, rows = folded(s, size, q - 756.0f, 0.0f);
+        for (const std::string& r : rows) ui_.text(a + 46.0f, under, size, r, kIvory), under += 26.0f;
+    }
+    if (server_.running()) ui_.fit(a + 46.0f, under, 18.0f, "F5 brings a computer pilot, F6 sends one away", kGrey, q - 756.0f);
     if (key(a + q - 470.0f - 220.0f, down, 200.0f, 58.0f, server_.running() ? "END IT" : "LEAVE")) { leave(); return; }
     const bool fits = client_.headsets() == wears();
     if (key(a + q - 470.0f, down, 424.0f, 58.0f, fits ? "INTO THE AIR  >" : client_.headsets() ? "PUT THE HEADSET ON" : "TAKE THE HEADSET OFF", true) && fits && now_ - askedAt_ > 0.5) askedAt_ = now_, client_.ready(static_cast<std::uint8_t>(set.craft), static_cast<std::uint8_t>(set.tone));
@@ -1012,7 +1029,7 @@ void Game::desk() {
             std::string until = "for good";
             if (b.until) { SDL_Time t = b.until * 1000000000LL; SDL_DateTime d; if (SDL_TimeToDateTime(t, &d, true)) { char s_[40]; std::snprintf(s_, sizeof s_, "%02d.%02d.%04d  %02d:%02d", d.day, d.month, d.year, d.hour, d.minute); until = s_; } }
             net::Id id;
-            ui_.text(c[0], at + 7.0f, 21.0f, b.by == match::By::Ip ? "ADDRESS" : b.by == match::By::Id ? "ID" : "NAME", kBrass, 0, Ui::Strong), ui_.text(c[1], at + 7.0f, 21.0f, b.by == match::By::Id && net::idFrom(b.what, id) ? net::briefly(id) : b.what, kIvory), ui_.text(c[2], at + 7.0f, 21.0f, b.name, kGrey), ui_.text(c[3], at + 7.0f, 21.0f, until, kGrey);
+            ui_.text(c[0], at + 7.0f, 21.0f, b.by == match::By::Ip ? "ADDRESS" : b.by == match::By::Id ? "ID" : "NAME", kBrass, 0, Ui::Strong), ui_.fit(c[1], at + 7.0f, 21.0f, b.by == match::By::Id && net::idFrom(b.what, id) ? net::briefly(id) : b.what, kIvory, c[2] - c[1] - 12.0f), ui_.fit(c[2], at + 7.0f, 21.0f, b.name, kGrey, c[3] - c[2] - 12.0f), ui_.fit(c[3], at + 7.0f, 21.0f, until, kGrey, right - 132.0f - c[3]);
             if (key(right - 120.0f, at + 2.0f, 120.0f, 38.0f, "LIFT")) server_.lift(b);
         }
     } else {
@@ -1027,9 +1044,9 @@ void Game::desk() {
             if (!s.host && tick(c[0] + 10.0f, at + (rh - 30.0f) * 0.5f, s.muted)) server_.mute(s.own, !s.muted);
             net::Id id;
             ui_.plate(c[1], at + rh * 0.2f, 8.0f, rh * 0.55f, s.number < match::kPlayers ? four(match::toneOf(client_.players()[static_cast<std::size_t>(s.number)].tone)) : kDim);
-            ui_.text(c[1] + 18.0f, m, size, s.name + (s.lobby ? "  (lobby)" : ""), kIvory), ui_.text(c[2], m, size * 0.82f, net::idFrom(s.id, id) ? net::briefly(id) : s.id, kGrey, 0, Ui::Mono), ui_.text(c[3], m, size * 0.9f, s.address, kGrey);
+            ui_.fit(c[1] + 18.0f, m, size, s.name + (s.lobby ? "  (lobby)" : ""), kIvory, c[2] - c[1] - 30.0f), ui_.fit(c[2], m, size * 0.82f, net::idFrom(s.id, id) ? net::briefly(id) : s.id, kGrey, c[3] - c[2] - 12.0f, 0, Ui::Mono), ui_.fit(c[3], m, size * 0.9f, s.address, kGrey, c[4] - c[3] - 12.0f);
             ui_.text(c[4], m, size, std::to_string(s.kicks), s.kicks ? kRed : kGrey), ui_.text(c[5], m, size, std::to_string(s.trip), kGrey);
-            if (s.host) { ui_.text(right - 6.0f, m, size, "you: this is your server", kBrass, 2); at += rh; continue; }
+            if (s.host) { ui_.fit(right - 6.0f, m, size, "you: this is your server", kBrass, right - 66.0f - c[5], 2); at += rh; continue; }
             if (key(right - 250.0f, at + 3.0f, 118.0f, rh - 9.0f, "KICK")) server_.kick(s.own);
             if (key(right - 122.0f, at + 3.0f, 118.0f, rh - 9.0f, "BAN")) banning_ = s.own, banName_ = s.name, banBy_[0] = banBy_[2] = false, banBy_[1] = true, banFor_ = 1, dropped_ = false, focus_ = 0;
             at += rh;
@@ -1037,7 +1054,7 @@ void Game::desk() {
         if (people.size() < 2) ui_.text(w * 0.5f, at + 50.0f, 24.0f, "Nobody else is here yet", kGrey, 1);
     }
     const float foot = y + h - 84.0f;
-    ui_.text(left, foot - 32.0f, 18.0f, barred_ ? "Who is banned by ID cannot come back under another name or address. A new Windows makes a new ID." : std::to_string(set.kicks) + " kicks ban for good (Settings, Server).   Computer pilots: " + std::to_string(bots) + "   Bans: " + std::to_string(bans.size()), kGrey);
+    ui_.fit(left, foot - 32.0f, 18.0f, barred_ ? "Who is banned by ID cannot come back under another name or address. A new Windows makes a new ID." : std::to_string(set.kicks) + " kicks ban for good (Settings, Server).   Computer pilots: " + std::to_string(bots) + "   Bans: " + std::to_string(bans.size()), kGrey, right - left);
     if (key(left, foot, 260.0f, 54.0f, barred_ ? "WHO IS HERE" : "BANS")) barred_ = !barred_, focus_ = 0;
     if (key(right - 220.0f, foot, 220.0f, 54.0f, "CLOSE", true) || (!shut_ && hands_.back)) desk_ = false;
     if (!banning_) { shut_ = false; return; }
@@ -1045,9 +1062,9 @@ void Game::desk() {
     shut_ = false;
     const float bw = 640.0f, bh = 470.0f, bx = (w - bw) * 0.5f, by = 250.0f;
     ui_.plate(x, y, p, h, {0, 0, 0, 0.62f}), lacquer(bx, by, bw, bh, 0.98f);
-    ui_.text(w * 0.5f, by + 26.0f, 32.0f, "BAN  " + banName_, kIvory, 1, Ui::Strong, 1.0f);
+    ui_.fit(w * 0.5f, by + 26.0f, 32.0f, "BAN  " + banName_, kIvory, bw - 70.0f, 1, Ui::Strong, 1.0f);
     const char* const ways[] = {"By IP address", "By ID: this computer, whatever the name", "By the player's name"};
-    for (int k = 0; k < 3; ++k) { const float a = by + 92.0f + 46.0f * static_cast<float>(k); if (tick(bx + 50.0f, a, banBy_[k], !dropped_)) banBy_[k] = !banBy_[k]; ui_.text(bx + 96.0f, a + 1.0f, 23.0f, ways[k], banBy_[k] ? kIvory : kGrey); }
+    for (int k = 0; k < 3; ++k) { const float a = by + 92.0f + 46.0f * static_cast<float>(k); if (tick(bx + 50.0f, a, banBy_[k], !dropped_)) banBy_[k] = !banBy_[k]; ui_.fit(bx + 96.0f, a + 1.0f, 23.0f, ways[k], banBy_[k] ? kIvory : kGrey, bw - 132.0f); }
     const float dy = by + 250.0f, dw = 300.0f;
     const auto drop = [&](float a, const char* s, bool chosen) {
         bool f;
@@ -1055,7 +1072,7 @@ void Game::desk() {
         ui_.plate(bx + 200.0f, a, dw, 44.0f, f ? Vec4{0.30f, 0.23f, 0.11f, 1.0f} : Vec4{0.03f, 0.035f, 0.037f, 1.0f}), ui_.frame(bx + 200.0f, a, dw, 44.0f, f ? 2.4f : 1.4f, f ? kTeal : kBrass), ui_.text(bx + 218.0f, a + 7.0f, 23.0f, s, chosen ? kIvory : kGrey);
         return go_;
     };
-    ui_.text(bx + 50.0f, dy + 7.0f, 23.0f, "For how long", kGrey);
+    ui_.fit(bx + 50.0f, dy + 7.0f, 23.0f, "For how long", kGrey, 138.0f);
     const bool ban_ = !dropped_ && key(bx + 50.0f, by + bh - 96.0f, 260.0f, 60.0f, "BAN!", true), no_ = !dropped_ && key(bx + bw - 310.0f, by + bh - 96.0f, 260.0f, 60.0f, "CANCEL");
     if (!dropped_) { if (drop(dy, kFor[banFor_], true)) dropped_ = true, focus_ = banFor_; const float m = bx + 200.0f + dw - 26.0f; ui_.tri({m - 9.0f, dy + 17.0f}, {m + 9.0f, dy + 17.0f}, {m, dy + 29.0f}, kTeal); }
     else for (int k = 0; k < 4; ++k) if (drop(dy + 44.0f * static_cast<float>(k), kFor[k], k == banFor_)) banFor_ = k, dropped_ = false, focus_ = 5;
@@ -1078,31 +1095,36 @@ void Game::plan() {
     map(0.0f, 0.0f, half * 2.0f, x, y, s, s, false);
     const auto at = [&](Vec3 p) { return Vec2{x + (p.x / half * 0.5f + 0.5f) * s, y + (p.z / half * 0.5f + 0.5f) * s}; };
     const auto dart = [&](Vec3 p, Vec3 f, Vec4 c, float r) { const float a = std::atan2(f.x, -f.z); const Vec2 o = at(p); const auto q = [&](float b, float l) { return Vec2{o.x + std::sin(a + b) * l, o.y - std::cos(a + b) * l}; }; ui_.tri(q(0.0f, r * 1.5f), q(2.5f, r * 1.3f), q(-2.5f, r * 1.3f), {0, 0, 0, 0.8f}), ui_.tri(q(0.0f, r * 1.2f), q(2.5f, r), q(-2.5f, r), c); };
+    const auto named = [&](Vec2 q, float off, float down, float size, const std::string& t, Vec4 c, float apart) {   // (to the right of its mark; to the left where the sheet ends)
+        const bool left = q.x + off + ui_.widthOf(size, t, Ui::Strong, apart) > x + s - 8.0f;
+        ui_.text(left ? q.x - off : q.x + off, q.y - down, size, t, c, left ? 2 : 0, Ui::Strong, apart);
+    };
     for (const auto& [p, who] : all) {
         match::Client::Seen o;
         client_.seen(who->id, now_, o), dart(p, o.turn.forward(), four(match::toneOf(who->tone)), 12.0f);
         const Vec2 q = at(p);
-        ui_.text(q.x + 16.0f, q.y - 13.0f, 19.0f, who->name, kIvory, 0, Ui::Strong);
+        named(q, 16.0f, 13.0f, 19.0f, who->name, kIvory, 0.0f);
     }
     for (const auto& [kind, p] : world_->gifts()) {
         const Vec2 q = at(p);
         const Vec4 c = kGiftInk[static_cast<int>(kind)];
-        ui_.disc(q, 5.0f, c), ui_.ring(q, 10.0f, 2.0f, c), ui_.text(q.x + 15.0f, q.y - 10.0f, 15.0f, kGifts[static_cast<int>(kind)], c, 0, Ui::Strong, 1.0f);
+        ui_.disc(q, 5.0f, c), ui_.ring(q, 10.0f, 2.0f, c), named(q, 15.0f, 10.0f, 15.0f, kGifts[static_cast<int>(kind)], c, 1.0f);
     }
-    if (world_->flying()) { const Vec2 q = at(me.at); dart(me.at, me.turn.forward(), kIvory, 14.0f), ui_.ring(q, 24.0f, 2.0f, kTeal), ui_.text(q.x + 28.0f, q.y - 13.0f, 19.0f, "YOU", kTeal, 0, Ui::Strong, 1.0f); }
+    if (world_->flying()) { const Vec2 q = at(me.at); dart(me.at, me.turn.forward(), kIvory, 14.0f), ui_.ring(q, 24.0f, 2.0f, kTeal), named(q, 28.0f, 13.0f, 19.0f, "YOU", kTeal, 1.0f); }
     ui_.text(x + s - 12.0f, y + s - 28.0f, 17.0f, "J  CLOSES THE MAP", kGrey, 2, Ui::Strong, 1.0f);
 }
 void Game::flight() {
     const float w = ui_.wide();
     if (!vr_) {
-        for (std::size_t k = 0; k < news_.size(); ++k) { const float a = clampf(static_cast<float>(news_[k].at + 7.0 - now_), 0.0f, 1.0f); if (a > 0.0f) ui_.text(w - 29.0f, 29.0f + 32.0f * static_cast<float>(k), 23.0f, news_[k].s, {0, 0, 0, 0.7f * a}, 2, Ui::Strong), ui_.text(w - 30.0f, 28.0f + 32.0f * static_cast<float>(k), 23.0f, news_[k].s, with(news_[k].c, a), 2, Ui::Strong); }
+        const float beside = map_ ? std::max((w - 1012.0f) * 0.5f - 36.0f, 190.0f) : w - 220.0f;   // (the news keep out from under the map)
+        for (std::size_t k = 0; k < news_.size(); ++k) { const float a = clampf(static_cast<float>(news_[k].at + 7.0 - now_), 0.0f, 1.0f); if (a > 0.0f) ui_.fit(w - 29.0f, 29.0f + 32.0f * static_cast<float>(k), 23.0f, news_[k].s, {0, 0, 0, 0.7f * a}, beside, 2, Ui::Strong), ui_.fit(w - 30.0f, 28.0f + 32.0f * static_cast<float>(k), 23.0f, news_[k].s, with(news_[k].c, a), beside, 2, Ui::Strong); }
         int many = 0;
         for (const match::Player& p : client_.players()) many += p.in;
         const match::Player& me = client_.players()[client_.me() < match::kPlayers ? client_.me() : 0];
-        const auto lit = [&](float x, float y, float s, const std::string& t, Vec4 c, int side) { ui_.text(x + 1.5f, y + 1.5f, s, t, {0, 0, 0, 0.75f * c.w}, side, Ui::Strong, 1.0f), ui_.text(x, y, s, t, c, side, Ui::Strong, 1.0f); };
+        const auto lit = [&](float x, float y, float s, const std::string& t, Vec4 c, int side) { const float room = side == 1 ? w - 60.0f : w - x - 30.0f; ui_.fit(x + 1.5f, y + 1.5f, s, t, {0, 0, 0, 0.75f * c.w}, room, side, Ui::Strong, 1.0f), ui_.fit(x, y, s, t, c, room, side, Ui::Strong, 1.0f); };
         lit(30.0f, 26.0f, 27.0f, std::to_string(me.kills) + " / " + std::to_string(client_.killsToWin()), kIvory, 0), ui_.plate(30.0f, 64.0f, 54.0f, 5.0f, four(match::toneOf(me.tone)));
         const float under = talk_ || board_ || tab_ ? 84.0f : desk_ ? 84.0f : newLines(30.0f, 84.0f);
-        if (many - bots_.many() < 2 && !talk_) {
+        if (many - bots_.many() < 2 && !talk_ && !map_) {
             lit(30.0f, under, 21.0f, bots_.many() ? "No other people here yet" : "Nobody else is here yet", kBrass, 0);
             if (server_.running()) {
                 float y = under + 30.0f;
@@ -1122,7 +1144,7 @@ void Game::flight() {
         if (const float s = world_->shield(); s > 0.0f && lostAt_ < 0.0) lit(w * 0.5f, 972.0f, 26.0f, "SHIELD  " + std::to_string(static_cast<int>(std::ceil(s))), kGiftInk[2], 1);
         if (world_->powered() != match::Power::None && lostAt_ < 0.0) lit(w * 0.5f, 934.0f, 30.0f, "?", kGiftInk[3], 1);   // (that there is something, not what)
         if (!client_.players()[client_.me() < match::kPlayers ? client_.me() : 0].in) lit(w * 0.5f, 500.0f, 24.0f, "One moment ...", kIvory, 1);
-        if (now_ - cameIn_ < 9.0 && ill.empty() && !board_) lit(w * 0.5f, 1010.0f, 22.0f, "J  map     TAB  leaderboard     F4  write to the others     1  seat / outside     M  mouse / keyboard     F1  all keys     ESC  menu", with(kIvory, clampf(static_cast<float>(9.0 - (now_ - cameIn_)), 0.0f, 1.0f)), 1);
+        if (now_ - cameIn_ < 9.0 && ill.empty() && !board_ && !map_) lit(w * 0.5f, 1010.0f, 22.0f, "J  map     TAB  leaderboard     F4  write to the others     1  seat / outside     M  mouse / keyboard     F1  all keys     ESC  menu", with(kIvory, clampf(static_cast<float>(9.0 - (now_ - cameIn_)), 0.0f, 1.0f)), 1);
     }
     if (!vr_ && !map_ && !desk_) quips();
     if (map_) plan();
@@ -1135,19 +1157,20 @@ void Game::flight() {
         return;
     }
     if (talk_) { talkPanel(30.0f, 1080.0f - 30.0f - 380.0f, 820.0f, 380.0f, true); if (!vr_ && lostAt_ < 0.0) for (int k = 0; k < 2; ++k) ui_.text(w * 0.5f + 1.5f * static_cast<float>(1 - k), 96.0f + 1.5f * static_cast<float>(1 - k), 22.0f, "It flies by itself while you write", k ? kTeal : Vec4{0, 0, 0, 0.75f}, 1, Ui::Strong, 1.0f); }
-    if (lostAt_ > 0.0 && page_ == Page::Flight) {
+    if (lostAt_ > 0.0 && page_ == Page::Flight && !map_) {   // (the map has its own names there)
         const int whom = world_->watched();
-        if (whom >= 0 && whom < match::kPlayers) ui_.text(w * 0.5f, 868.0f, 30.0f, "WATCHING " + upper(client_.players()[static_cast<std::size_t>(whom)].name), kIvory, 1, Ui::Strong, 2.0f);
-        else if (!lostTo_.empty()) ui_.text(w * 0.5f, 868.0f, 30.0f, upper(lostTo_), kRed, 1, Ui::Strong, 2.0f);
-        if (now_ - lostAt_ > 1.2) ui_.text(w * 0.5f, 922.0f, 22.0f, "MOUSE BUTTON OR SPACE", with(kIvory, set.calm ? 0.8f : 0.55f + 0.25f * std::sin(time_ * 4.0f)), 1, Ui::Strong, 2.0f);
+        const float up = talk_ ? 270.0f : 0.0f;        // (above what is being written)
+        if (whom >= 0 && whom < match::kPlayers) ui_.text(w * 0.5f, 868.0f - up, 30.0f, "WATCHING " + upper(client_.players()[static_cast<std::size_t>(whom)].name), kIvory, 1, Ui::Strong, 2.0f);
+        else if (!lostTo_.empty()) ui_.text(w * 0.5f, 868.0f - up, 30.0f, upper(lostTo_), kRed, 1, Ui::Strong, 2.0f);
+        if (now_ - lostAt_ > 1.2) ui_.text(w * 0.5f, 922.0f - up, 22.0f, "MOUSE BUTTON OR SPACE", with(kIvory, set.calm ? 0.8f : 0.55f + 0.25f * std::sin(time_ * 4.0f)), 1, Ui::Strong, 2.0f);
     }
 }
 void Game::apart() {
     const float p = 860.0f, x = (ui_.wide() - p) * 0.5f, y = 130.0f, mid = ui_.wide() * 0.5f;
     lacquer(x, y, p, 146.0f, 0.90f);
-    ui_.text(mid, y + 26.0f, 30.0f, client_.headsets() ? "THIS GAME IS FOR HEADSETS ONLY" : "THIS GAME IS WITHOUT HEADSETS", kRed, 1, Ui::Deco, 3.0f);
+    ui_.fit(mid, y + 26.0f, 30.0f, client_.headsets() ? "THIS GAME IS FOR HEADSETS ONLY" : "THIS GAME IS WITHOUT HEADSETS", kRed, p - 60.0f, 1, Ui::Deco, 3.0f);
     const std::string left = std::to_string(std::max(static_cast<int>(std::ceil(kPatience - amissFor_)), 0));
-    ui_.text(mid, y + 72.0f, 23.0f, client_.headsets() ? "Put yours on again: V. Until then it flies by itself" : "Take yours off. Until then it flies by itself", kIvory, 1);
+    ui_.fit(mid, y + 72.0f, 23.0f, client_.headsets() ? "Put yours on again: V. Until then it flies by itself" : "Take yours off. Until then it flies by itself", kIvory, p - 60.0f, 1);
     ui_.text(mid, y + 104.0f, 20.0f, "To the lobby in " + left + (left == "1" ? " second" : " seconds"), kGrey, 1);
 }
 std::string Game::showing() const {

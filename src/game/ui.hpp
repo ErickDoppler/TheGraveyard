@@ -46,6 +46,8 @@ public:
     // Only what lies between these two heights is drawn, and folded by so much towards a line (a flap that turns over). No arguments: all of it again.
     void leaf(float top = -1e9f, float foot = 1e9f, float hinge = 0.0f, float fold = 1.0f) { top_ = top, foot_ = foot, hinge_ = hinge, fold_ = fold; }
     float widthOf(float size, const std::string& s, Face face = Text, float apart = 0.0f);
+    // The same as text(), but never wider than this: smaller letters where it would not fit (the panels are as wide as they are, whatever size the letters were set to).
+    float fit(float x, float y, float size, const std::string& s, Vec4 c, float room, int side = 0, Face face = Text, float apart = 0.0f);
 
 private:
     struct Point { float x, y, u, v; float c[4]; float kind; };

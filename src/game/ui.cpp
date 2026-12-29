@@ -112,6 +112,16 @@ const Ui::Word& Ui::word(int px, const std::string& s, Face face, int apart) {
     return o;
 }
 float Ui::widthOf(float size, const std::string& s, Face face, float apart) { return static_cast<float>(word(std::max(static_cast<int>(size * unit_ * letters_ + 0.5f), 6), s, face, static_cast<int>(apart * unit_ + 0.5f)).w) / unit_; }
+float Ui::fit(float x, float y, float size, const std::string& s, Vec4 c, float room, int side, Face face, float apart) {
+    const float first = size;
+    for (int k = 0; k < 6 && size > 8.0f; ++k) {       // (letters come in whole pixels: a second go may be wanted)
+        const float w = widthOf(size, s, face, apart) - apart;
+        if (w <= room) break;
+        const float by = std::max(room / w * 0.99f, 0.5f);
+        size *= by, apart *= by;
+    }
+    return text(x, y + (first - size) * (0.6f + 0.05f * letters_), size, s, c, side, face, apart);   // (its middle stays where it was)
+}
 float Ui::text(float x, float y, float size, const std::string& s, Vec4 c, int side, Face face, float apart) {
     if (s.empty()) return 0.0f;
     const Word& o = word(std::max(static_cast<int>(size * unit_ * letters_ + 0.5f), 6), s, face, static_cast<int>(apart * unit_ + 0.5f));
