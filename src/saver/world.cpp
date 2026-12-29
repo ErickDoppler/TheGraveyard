@@ -6,7 +6,6 @@
 #include <array>
 #include <atomic>
 #include <chrono>
-#include <future>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -35,7 +34,9 @@
 #include "render/wreckskin.hpp"
 #include "shaders.hpp"
 #include "fsr.hpp"
+#include "falling.hpp"
 #include "world/wreckholes.hpp"
+#include "world/wreckhit.hpp"
 #include "world/simpler.hpp"
 #include "world/farland.hpp"
 #include "world/graveyard.hpp"
@@ -447,6 +448,7 @@ struct World::Impl {
         formed.resize(kModels);
         std::vector<std::vector<std::size_t>> ofModel(kModels);
         for (std::size_t k = 0; k < lying.size(); ++k) if (!cuts[k].loose.empty()) ofModel[static_cast<std::size_t>(lying[k].model)].push_back(k);
+        hulls.assign(kModels, {}), litter.assign(kModels, {}), lostKinds.assign(lying.size(), {}), reaches.clear();
         if (!blind) parallelFor(kModels, [&](int k) {
             const auto m = static_cast<std::size_t>(k);
             const wrecks::Ship& s = built[m];
@@ -468,6 +470,11 @@ struct World::Impl {
                 for (std::uint32_t q = 0; q < before; ++q) { if (now[q] != ~0u) without[j][now[q]] = 1; else if (gone[q]) without[j][q] = 1; }
             }
             formed[m] = wrecks::forms(s, kinds, {kOff, kOff + kLods});
+            {   // what of it one can run into
+                const wrecks::Form& f = formed[m][kPlateLod];
+                hulls[m].build(s, f.indices.data(), f.whole, f.kinds.data()), litter[m].build(s, f.indices.data() + f.whole, f.indices.size() - f.whole, nullptr);
+                for (std::size_t j = 0; j < ofModel[m].size(); ++j) lostKinds[ofModel[m][j]] = without[j];
+            }
             std::size_t start = 0;
             for (int l = 0; l < kLods; ++l) {
                 const wrecks::Form& f = formed[m][static_cast<std::size_t>(l)];
@@ -499,6 +506,7 @@ struct World::Impl {
             marks.add(now, l, l.half > 5.0e4f);
             if (l.bottom < 34.0f && ground(l.mid.x, l.mid.z) < 6.0f) yard::spouts(now, l, 1.5f, 34.0f, pours[static_cast<std::size_t>(k)].falls, pours[static_cast<std::size_t>(k)].sides);
         });
+        if (!blind) spreadPlates();
         ready = 0.90f;
         high.resize(square.cells());
         {
@@ -576,170 +584,143 @@ struct World::Impl {
         return false;
     }
     bool wallOf(Vec3 p, const std::vector<int>& who) const { return wallOf(p, who, [](int) { return false; }); }
-    // ---- the hulls to the very plate: for what flies into one ----
-    // The triangles of a wreck near by are fetched back from the card once and laid out in cells. (wall() above is of cells of twenty metres: right for keeping clear of
-    // them, no good for hitting them.)
-    struct Fine { int who = -1; float cell = 8.0f; std::vector<Packed> points; std::vector<std::uint32_t> order; std::unordered_map<std::uint32_t, std::vector<std::uint32_t>> at; std::uint64_t used = 0;
-        static Vec3 place(const Packed& p) { return {static_cast<float>(p.at[0]) / 16.0f, static_cast<float>(p.at[1]) / 16.0f, static_cast<float>(p.at[2]) / 16.0f}; }
-        Vec3 point(std::uint32_t i) const { return place(points[i]); } };
-    std::vector<std::shared_ptr<Fine>> fine;
-    mutable std::mutex fineLock;                       // (the computer's pilots look at them too, from their own thread)
-    std::vector<std::shared_ptr<Fine>> fineOf() const { const std::lock_guard hold(fineLock); return fine; }
-    std::vector<Vec3> company;                         // where those are: the wrecks beside them are wanted as well
-    std::uint64_t fineTurn = 0;
-    static std::uint32_t cellKey(int x, int y, int z) { return static_cast<std::uint32_t>(x + 512) | static_cast<std::uint32_t>(y + 512) << 10 | static_cast<std::uint32_t>(z + 512) << 20; }
-    // One at a time: copied on the card, a few frames later read, and laid out on a thread of its own. The picture never waits for it.
-    struct Fetching { int who = -1, frames = 0; GLuint copy = 0; std::size_t points = 0, order = 0; std::future<Fine> made; GLsync done = nullptr; } fetching;
-    using CopyBufferProc = void(APIENTRY*)(GLenum, GLenum, GLintptr, GLintptr, GLsizeiptr);
-    void fetch(Vec3 near_) {
-        if (models.empty()) return;
-        static const CopyBufferProc copy_ = reinterpret_cast<CopyBufferProc>(SDL_GL_GetProcAddress("glCopyBufferSubData"));
-        if (!copy_) return;
-        constexpr GLenum kFrom = 0x8F36, kTo = 0x8F37;   // GL_COPY_READ_BUFFER, GL_COPY_WRITE_BUFFER
-        ++fineTurn;
-        if (fetching.who >= 0) {
-            if (fetching.made.valid()) {
-                if (fetching.made.wait_for(std::chrono::seconds(0)) != std::future_status::ready) return;
-                { auto f = std::make_shared<Fine>(fetching.made.get()); const std::lock_guard hold(fineLock); fine.push_back(std::move(f)); } fetching.who = -1;
-            } else {
-                if (++fetching.frames < 4) return;
-                if (fetching.done) {   // (to map what the card has not finished copying is to wait for it, with some drivers for long: ask first)
-                    if (glClientWaitSync(fetching.done, 1 /* GL_SYNC_FLUSH_COMMANDS_BIT */, 0) == 0x911B /* GL_TIMEOUT_EXPIRED */) return;
-                    static const auto forget = reinterpret_cast<void(APIENTRY*)(GLsync)>(SDL_GL_GetProcAddress("glDeleteSync"));
-                    if (forget) forget(fetching.done);
-                    fetching.done = nullptr;
-                }
-                std::vector<Packed> points(fetching.points);
-                std::vector<std::uint32_t> all(fetching.order);
-                const Uint64 asked = SDL_GetTicksNS();
-                glBindBuffer(kFrom, fetching.copy);
-                const std::size_t cut_ = points.size() * sizeof(Packed);
-                if (const char* p = static_cast<const char*>(glMapBufferRange(kFrom, 0, static_cast<GLsizeiptr>(cut_ + all.size() * 4), 0x0001 /* GL_MAP_READ_BIT */))) std::memcpy(points.data(), p, cut_), std::memcpy(all.data(), p + cut_, all.size() * 4), glUnmapBuffer(kFrom);
-                else all.clear(), logMessage("graveyard: a wreck's shape could not be read back from the card");
-                glBindBuffer(kFrom, 0);
-                if (const double took = static_cast<double>(SDL_GetTicksNS() - asked) * 1e-6; took > 5.0) logMessage("graveyard: reading a wreck back from the card took %.0f ms", took);
-                std::vector<std::pair<std::size_t, std::size_t>> runs_;   // of its triangles, those that are still there
-                const yard::Laid& l = lying[static_cast<std::size_t>(fetching.who)];
-                const Cut& c = cuts[static_cast<std::size_t>(fetching.who)];
-                if (c.at[kFineLod].empty()) runs_.push_back({0, all.size()});
-                else for (std::size_t k = 0; k < c.at[kFineLod].size(); ++k) runs_.push_back({(reinterpret_cast<std::size_t>(c.at[kFineLod][k]) - models[static_cast<std::size_t>(l.model)].from[kFineLod]) / 4, static_cast<std::size_t>(c.many[kFineLod][k])});
-                fetching.made = std::async(std::launch::async, [who = fetching.who, points = std::move(points), all = std::move(all), runs_ = std::move(runs_)] { return laid(who, points, all, runs_); });
-                return;
-            }
-        }
-        int best = -1;
-        float least = 170.0f;
-        for (const int k : about) {
-            const yard::Laid& l = lying[static_cast<std::size_t>(k)];
-            const float d = length(l.mid - near_) - l.reach;
-            if (d > 170.0f) continue;
-            const auto it = std::find_if(fine.begin(), fine.end(), [&](const auto& f) { return f->who == k; });
-            if (it != fine.end()) (*it)->used = fineTurn;
-            else if (d < least) least = d, best = k;
-        }
-        if (!company.empty()) for (std::size_t k = 0; k < lying.size(); ++k) {   // (after what we need ourselves)
+    // ---- the hulls to the plate: for whatever flies into one ----
+    // (wall() above is of cells of twenty metres: right for keeping clear of them, no good for hitting them. These are the triangles that are drawn, to 0.6 m of a
+    // wreck's own, in a tree of boxes for every kind and state of wreck, all there from the start: nothing waits for the card, and none is ever missing. A headless
+    // server makes none of them and goes by the cells.)
+    static constexpr int kPlateLod = 1;
+    static constexpr float kSpread = 256.0f;
+    static constexpr int kSpreads = 176;               // +-22.5 km
+    std::vector<wrecks::hit::Mesh> hulls, litter;      // by model: the ship, and what lies about it
+    std::vector<std::vector<char>> lostKinds;          // by wreck: which kinds of its model's triangles have rotted away
+    std::vector<std::vector<std::uint32_t>> reaches;   // by square of the land: the wrecks that reach into it, twice their number, and one more for what lies about one
+    static int spreadAt(float x) { return std::clamp(static_cast<int>(std::floor(x / kSpread)) + kSpreads / 2, 0, kSpreads - 1); }
+    void spreadPlates() {
+        reaches.assign(static_cast<std::size_t>(kSpreads * kSpreads), {});
+        std::size_t bytes = 0;
+        for (const auto* all : {&hulls, &litter}) for (const wrecks::hit::Mesh& m : *all) bytes += m.bytes();
+        for (std::size_t k = 0; k < lying.size(); ++k) {
             const yard::Laid& l = lying[k];
-            if (length(l.mid - camera.f()) > l.reach + 2600.0f) continue;
-            float d = 1e9f;
-            for (const Vec3& p : company) d = std::min(d, length(l.mid - p) - l.reach);
-            if (d > 60.0f) continue;
-            const auto it = std::find_if(fine.begin(), fine.end(), [&](const auto& f) { return f->who == static_cast<int>(k); });
-            if (it != fine.end()) (*it)->used = fineTurn;
-            else if (best < 0 || (least > 1000.0f && d + 2000.0f < least)) least = d + 2000.0f, best = static_cast<int>(k);
-        }
-        if (best < 0) return;
-        if (fine.size() >= (company.empty() ? 18u : 30u)) {
-            const auto old = std::min_element(fine.begin(), fine.end(), [](const auto& a, const auto& b) { return a->used < b->used; });
-            if ((*old)->used == fineTurn) return;
-            const std::lock_guard hold(fineLock);
-            fine.erase(old);
-        }
-        const Model& m = models[static_cast<std::size_t>(lying[static_cast<std::size_t>(best)].model)];
-        fetching = {}, fetching.who = best, fetching.points = m.points, fetching.order = static_cast<std::size_t>(m.whole[kFineLod]);
-        if (!staging) glGenBuffers(1, &staging);
-        fetching.copy = staging;
-        const GLsizeiptr a = static_cast<GLsizeiptr>(m.points * sizeof(Packed)), b = static_cast<GLsizeiptr>(m.whole[kFineLod]) * 4;
-        glBindBuffer(kTo, staging), glBufferData(kTo, a + b, nullptr, 0x88E1 /* GL_STREAM_READ */);
-        glBindBuffer(kFrom, m.buffer), copy_(kFrom, kTo, 0, 0, a);
-        glBindBuffer(kFrom, m.order), copy_(kFrom, kTo, static_cast<GLintptr>(m.from[kFineLod]), a, b);
-        glBindBuffer(kFrom, 0), glBindBuffer(kTo, 0);
-        fetching.done = glFenceSync(0x9117 /* GL_SYNC_GPU_COMMANDS_COMPLETE */, 0);
-    }
-    GLuint staging = 0;
-    static constexpr int kFineLod = 1;                 // (0.6 m from the truth, of a ship as it was drawn; a third of the triangles)
-    static Fine laid(int who, const std::vector<Packed>& points, const std::vector<std::uint32_t>& all, const std::vector<std::pair<std::size_t, std::size_t>>& runs_) {
-        Fine f;
-        f.who = who;
-        std::vector<std::uint32_t> now(points.size(), ~0u);
-        for (const auto& [from, many] : runs_) for (std::size_t k = from; k < std::min(from + many, all.size()); ++k) {
-            const std::uint32_t i = all[k];
-            if (i >= points.size()) { f.order.push_back(0); continue; }
-            if (now[i] == ~0u) now[i] = static_cast<std::uint32_t>(f.points.size()), f.points.push_back(points[i]);
-            f.order.push_back(now[i]);
-        }
-        for (std::uint32_t t = 0; t + 2 < f.order.size(); t += 3) {
-            const Vec3 a = f.point(f.order[t]), u = f.point(f.order[t + 1]) - a, v = f.point(f.order[t + 2]) - a;
-            const int n = std::clamp(static_cast<int>(std::max({length(u), length(v), length(u - v)}) / (f.cell * 0.4f)) + 1, 1, 80);
-            std::uint32_t was = ~0u;
-            for (int i = 0; i <= n; ++i) for (int j = 0; j <= n - i; ++j) {
-                const Vec3 p = (a + u * (static_cast<float>(i) / static_cast<float>(n)) + v * (static_cast<float>(j) / static_cast<float>(n))) / f.cell;
-                const std::uint32_t key = cellKey(static_cast<int>(std::floor(p.x)), static_cast<int>(std::floor(p.y)), static_cast<int>(std::floor(p.z)));
-                if (key == was) continue;
-                was = key;
-                auto& to = f.at[key];
-                if (to.empty() || to.back() != t) to.push_back(t);
+            for (int strewn = 0; strewn < 2; ++strewn) {
+                const wrecks::hit::Mesh& m = (strewn ? litter : hulls)[static_cast<std::size_t>(l.model)];
+                if (m.empty() || (strewn && l.half <= 5.0e4f)) continue;   // (what lies about one is drawn for the whole ships only)
+                const wrecks::hit::Node& n = m.nodes[0];
+                Vec3 lo{1e9f, 1e9f, 1e9f}, hi{-1e9f, -1e9f, -1e9f};
+                for (int c = 0; c < 8; ++c) { const Vec3 q = l.point({c & 1 ? n.hi[0] : n.lo[0], c & 2 ? n.hi[1] : n.lo[1], c & 4 ? n.hi[2] : n.lo[2]}); lo = minv(lo, q), hi = maxv(hi, q); }
+                for (int z = spreadAt(lo.z - 8.0f); z <= spreadAt(hi.z + 8.0f); ++z)
+                    for (int x = spreadAt(lo.x - 8.0f); x <= spreadAt(hi.x + 8.0f); ++x) reaches[static_cast<std::size_t>(z * kSpreads + x)].push_back(static_cast<std::uint32_t>(k * 2) + static_cast<std::uint32_t>(strewn));
             }
         }
-        for (auto& [k, v] : f.at) v.shrink_to_fit();
-        f.points.shrink_to_fit(), f.order.shrink_to_fit();
-        return f;
+        logMessage("graveyard: the wrecks' plates to run into take %.0f MB", static_cast<double>(bytes) / 1048576.0);
     }
-    // From one place to another a short way off: is there plate in between? Where, and which way it faces.
-    bool strikes(Vec3 a, Vec3 b, Vec3* where = nullptr, Vec3* facing = nullptr) const { return strikes(fine, a, b, where, facing); }
-    bool strikes(const std::vector<std::shared_ptr<Fine>>& these, Vec3 a, Vec3 b, Vec3* where, Vec3* facing) const {
-        const Vec3 mid = (a + b) * 0.5f;
-        for (const auto& f_ : these) {
-            const Fine& f = *f_;
-            const yard::Laid& l = lying[static_cast<std::size_t>(f.who)];
-            const Vec3 d = mid - l.mid;
-            if (f.order.empty() || dot(d, d) > (l.reach + 5.0f) * (l.reach + 5.0f)) continue;
+    void reaching(Vec3 lo, Vec3 hi, std::vector<std::uint32_t>& who) const {
+        who.clear();
+        if (reaches.empty()) return;
+        for (int z = spreadAt(lo.z); z <= spreadAt(hi.z); ++z) for (int x = spreadAt(lo.x); x <= spreadAt(hi.x); ++x) { const auto& q = reaches[static_cast<std::size_t>(z * kSpreads + x)]; who.insert(who.end(), q.begin(), q.end()); }
+        std::sort(who.begin(), who.end()), who.erase(std::unique(who.begin(), who.end()), who.end());
+    }
+    // A place in the world by a wreck's own measures. (What lies about it is laid on the ground, as the card lays it.)
+    Vec3 inModel(const yard::Laid& l, Vec3 p, bool strewn) const {
+        if (!strewn) {
+            const Vec3 t{p.x - l.m[3], p.y - l.m[7], p.z - l.m[11]};
             const float s = 1.0f / (l.scale * l.scale);
-            const auto own = [&](Vec3 p) { const Vec3 t{p.x - l.m[3], p.y - l.m[7], p.z - l.m[11]}; return Vec3{(l.m[0] * t.x + l.m[4] * t.y + l.m[8] * t.z) * s, (l.m[1] * t.x + l.m[5] * t.y + l.m[9] * t.z) * s, (l.m[2] * t.x + l.m[6] * t.y + l.m[10] * t.z) * s}; };
-            const Vec3 p = own(a), q = own(b), go = q - p;
-            std::uint32_t was = ~0u;
-            const int n = static_cast<int>(length(go) / (f.cell * 0.5f)) + 1;
-            for (int k = 0; k <= n; ++k) {
-                const Vec3 c = (p + go * (static_cast<float>(k) / static_cast<float>(n))) / f.cell;
-                const std::uint32_t key = cellKey(static_cast<int>(std::floor(c.x)), static_cast<int>(std::floor(c.y)), static_cast<int>(std::floor(c.z)));
-                if (key == was) continue;
-                was = key;
-                const auto it = f.at.find(key);
-                if (it == f.at.end()) continue;
-                for (const std::uint32_t t : it->second) {
-                    const Packed &A = f.points[f.order[t]], &B = f.points[f.order[t + 1]], &C = f.points[f.order[t + 2]];
-                    const Vec3 v0 = Fine::place(A), e1 = Fine::place(B) - v0, e2 = Fine::place(C) - v0, h = cross(go, e2);
-                    const float det = dot(e1, h);
-                    if (std::abs(det) < 1e-7f) continue;
-                    const Vec3 o = p - v0, r = cross(o, e1);
-                    const float u = dot(o, h) / det, v = dot(go, r) / det, w = dot(e2, r) / det;
-                    if (u < 0.0f || v < 0.0f || u + v > 1.0f || w < 0.0f || w > 1.0f) continue;
-                    const Vec3 hit = p + go * w;
-                    if (!l.kept(hit)) continue;
-                    // rusted through there: there is nothing to hit
-                    const auto mix3 = [&](int i) { return (static_cast<float>(A.own[i]) * (1.0f - u - v) + static_cast<float>(B.own[i]) * u + static_cast<float>(C.own[i]) * v) / 16.0f; };
-                    const int skin = A.normal[3];
-                    if (skin != 2 && skin != 11 && skin != 8 && skin != 6 && world::shipwrecks::eaten({mix3(0), mix3(1), mix3(2)}, (static_cast<float>(A.at[3]) * (1.0f - u - v) + static_cast<float>(B.at[3]) * u + static_cast<float>(C.at[3]) * v) / 16.0f, l.ruin) > 0.0f) continue;
-                    if (where) *where = a + (b - a) * w;
-                    if (facing) {
-                        const Vec3 g = cross(e1, e2), y{l.m[0] * g.x + l.m[1] * g.y + l.m[2] * g.z, l.m[4] * g.x + l.m[5] * g.y + l.m[6] * g.z, l.m[8] * g.x + l.m[9] * g.y + l.m[10] * g.z};
-                        *facing = length(y) > 1e-9f ? normalize(y) : Vec3{0.0f, 1.0f, 0.0f};
-                        if (dot(*facing, b - a) > 0.0f) *facing = *facing * -1.0f;
-                    }
-                    return true;
-                }
+            return {(l.m[0] * t.x + l.m[4] * t.y + l.m[8] * t.z) * s, (l.m[1] * t.x + l.m[5] * t.y + l.m[9] * t.z) * s, (l.m[2] * t.x + l.m[6] * t.y + l.m[10] * t.z) * s};
+        }
+        const float y = (p.y - yardAt(p.x, p.z) + 2.0f) / l.scale, u = p.x - l.m[3] - l.m[1] * y, v = p.z - l.m[11] - l.m[9] * y, e = l.m[0] * l.m[10] - l.m[2] * l.m[8];
+        if (std::abs(e) < 1e-4f) return {1e7f, 1e7f, 1e7f};
+        return {(u * l.m[10] - v * l.m[2]) / e, y, (v * l.m[0] - u * l.m[8]) / e};
+    }
+    // Does the way from o to o + go, by a model's own measures, meet something that is there of this triangle, nearer than `best`? Then that is how far.
+    bool nearer(std::uint32_t id, std::uint32_t t, Vec3 o, Vec3 go, float& best) const {
+        const std::size_t k = id >> 1;
+        const bool strewn = id & 1u;
+        const yard::Laid& l = lying[k];
+        const wrecks::hit::Mesh& m = (strewn ? litter : hulls)[static_cast<std::size_t>(l.model)];
+        float far_ = 0.0f, u = 0.0f, v = 0.0f;
+        if (!m.meets(t, o, go, best, far_, u, v)) return false;
+        const std::size_t kind = m.tris[t].kind;
+        if (!strewn && kind < lostKinds[k].size() && lostKinds[k][kind]) return false;
+        Vec3 own;
+        if (!m.there(t, u, v, l.scale, l.ruin, l.paint, own) || (!strewn && !l.kept(own))) return false;
+        best = far_;
+        return true;
+    }
+    Vec3 facingOf(std::uint32_t id, std::uint32_t t, Vec3 way_) const {
+        const yard::Laid& l = lying[id >> 1];
+        const wrecks::hit::Mesh& m = (id & 1u ? litter : hulls)[static_cast<std::size_t>(l.model)];
+        const wrecks::hit::Tri& f = m.tris[t];
+        const Vec3 v0 = m.at(m.corners[f.c[0]]), g = cross(m.at(m.corners[f.c[1]]) - v0, m.at(m.corners[f.c[2]]) - v0);
+        const Vec3 y{l.m[0] * g.x + l.m[1] * g.y + l.m[2] * g.z, l.m[4] * g.x + l.m[5] * g.y + l.m[6] * g.z, l.m[8] * g.x + l.m[9] * g.y + l.m[10] * g.z};
+        const Vec3 n = length(y) > 1e-9f ? normalize(y) : Vec3{0.0f, 1.0f, 0.0f};
+        return dot(n, way_) > 0.0f ? n * -1.0f : n;
+    }
+    // From one place to another: is there plate in between? Where first, and which way it faces. (From whichever thread.)
+    bool strikes(Vec3 a, Vec3 b, Vec3* where = nullptr, Vec3* facing = nullptr) const {
+        thread_local std::vector<std::uint32_t> who;
+        reaching(minv(a, b), maxv(a, b), who);
+        float best = 1.0001f;
+        std::uint32_t of = 0, tri = 0;
+        bool met = false;
+        const Vec3 mid = (a + b) * 0.5f;
+        const float half = length(b - a) * 0.5f;
+        for (const std::uint32_t id : who) {
+            const bool strewn = id & 1u;
+            const yard::Laid& l = lying[id >> 1];
+            if (!strewn) if (const Vec3 d = mid - l.mid; dot(d, d) > (l.reach + half + 60.0f) * (l.reach + half + 60.0f)) continue;
+            const Vec3 o = inModel(l, a, strewn), go = inModel(l, b, strewn) - o;
+            (strewn ? litter : hulls)[static_cast<std::size_t>(l.model)].along(o, go, best, [&](std::uint32_t t) { if (nearer(id, t, o, go, best)) of = id, tri = t, met = true; });
+        }
+        if (!met) return false;
+        if (where) *where = a + (b - a) * best;
+        if (facing) *facing = facingOf(of, tri, b - a);
+        return true;
+    }
+    // The same for many short ways close together (an aeroplane): first what there is near at all, then each way against that.
+    struct Plates {
+        struct Of { std::uint32_t id; std::size_t from, to; };
+        struct One { std::uint32_t tri; Vec3 lo, hi; };   // its box, by the model's own measures
+        std::vector<Of> of;
+        std::vector<One> tris;
+    };
+    Plates nearby;
+    void platesNear(Vec3 c, float r, Plates& out) const {
+        out.of.clear(), out.tris.clear();
+        thread_local std::vector<std::uint32_t> who;
+        reaching(c - Vec3{r, r, r}, c + Vec3{r, r, r}, who);
+        for (const std::uint32_t id : who) {
+            const bool strewn = id & 1u;
+            const std::size_t k = id >> 1;
+            const yard::Laid& l = lying[k];
+            if (!strewn) if (const Vec3 d = c - l.mid; dot(d, d) > (l.reach + r + 60.0f) * (l.reach + r + 60.0f)) continue;
+            const wrecks::hit::Mesh& m = (strewn ? litter : hulls)[static_cast<std::size_t>(l.model)];
+            const std::size_t from = out.tris.size();
+            m.about(inModel(l, c, strewn), r / l.scale * (strewn ? 1.5f : 1.0f), [&](std::uint32_t t) {
+                const wrecks::hit::Tri& f = m.tris[t];
+                if (!strewn && f.kind < lostKinds[k].size() && lostKinds[k][f.kind]) return;
+                const Vec3 p = m.at(m.corners[f.c[0]]), q = m.at(m.corners[f.c[1]]), w = m.at(m.corners[f.c[2]]);
+                out.tris.push_back({t, minv(p, minv(q, w)), maxv(p, maxv(q, w))});
+            });
+            if (out.tris.size() > from) out.of.push_back({id, from, out.tris.size()});
+        }
+    }
+    bool strikes(const Plates& near_, Vec3 a, Vec3 b, Vec3* where, Vec3* facing) const {
+        float best = 1.0001f;
+        std::uint32_t of = 0, tri = 0;
+        bool met = false;
+        for (const Plates::Of& o : near_.of) {
+            const bool strewn = o.id & 1u;
+            const yard::Laid& l = lying[o.id >> 1];
+            const Vec3 p = inModel(l, a, strewn), go = inModel(l, b, strewn) - p, lo = minv(p, p + go), hi = maxv(p, p + go);
+            for (std::size_t k = o.from; k < o.to; ++k) {
+                const Plates::One& q = near_.tris[k];
+                if (q.hi.x < lo.x || q.lo.x > hi.x || q.hi.y < lo.y || q.lo.y > hi.y || q.hi.z < lo.z || q.lo.z > hi.z) continue;
+                if (nearer(o.id, q.tri, p, go, best)) of = o.id, tri = q.tri, met = true;
             }
         }
-        return false;
+        if (!met) return false;
+        if (where) *where = a + (b - a) * best;
+        if (facing) *facing = facingOf(of, tri, b - a);
+        return true;
     }
     // Open air at the height of the fight: nothing in the way for seven hundred metres ahead, nor a little to either side; else higher up.
     // (Over the tops of everything it was: some of these stand three kilometres high, and one came back that far above the fight.)
@@ -764,11 +745,10 @@ struct World::Impl {
     struct Eyes : Air {
         const Impl& w;
         std::unordered_map<std::uint32_t, Flock> flocks;
-        std::vector<std::shared_ptr<Fine>> known;
         std::unordered_map<std::uint64_t, float> heights;
         std::uint64_t seed = 0;
         explicit Eyes(const Impl& i) : w(i) {}
-        void refresh() override { known = w.fineOf(); if (seed != w.lands.seed() || heights.size() > 400000) seed = w.lands.seed(), heights.clear(), flocks.clear(); }
+        void refresh() override { if (seed != w.lands.seed() || heights.size() > 400000) seed = w.lands.seed(), heights.clear(), flocks.clear(); }
         float land(float x, float z) {
             constexpr float c = farland::Sheets::kCell;
             const float u = x / c, v = z / c, fu = std::floor(u), fv = std::floor(v), a = u - fu, b = v - fv;
@@ -788,9 +768,9 @@ struct World::Impl {
         float sea(float x, float z) override { return Impl::seaAt(x, z, w.tide.load(std::memory_order_relaxed), ground(x, z)); }
         void around(Vec3 p, float r, std::vector<int>& who) override { who.clear(); for (std::size_t k = 0; k < w.lying.size(); ++k) if (const Vec3 d = w.lying[k].mid - p; dot(d, d) < (w.lying[k].reach + r) * (w.lying[k].reach + r)) who.push_back(static_cast<int>(k)); }
         bool wall(Vec3 p, const std::vector<int>& who) override { return !who.empty() && w.wallOf(p, who); }
-        bool blind(Vec3 p, const std::vector<int>& who) override { return !who.empty() && w.wallOf(p, who, [&](int k) { return std::any_of(known.begin(), known.end(), [&](const auto& f) { return f->who == k; }); }); }
+        bool blind(Vec3 p, const std::vector<int>& who) override { return w.reaches.empty() && !who.empty() && w.wallOf(p, who); }
         Vec4 ball(int k) override { const yard::Laid& l = w.lying[static_cast<std::size_t>(k)]; return {l.mid.x, l.mid.y, l.mid.z, l.reach}; }
-        bool plate(Vec3 a, Vec3 b, Vec3* facing) override { return w.strikes(known, a, b, nullptr, facing); }
+        bool plate(Vec3 a, Vec3 b, Vec3* facing) override { return w.strikes(a, b, nullptr, facing); }
         Vec3 open(Vec3 p) override { return w.inTheOpen(p); }
         void start(float x, float z, const Vec3* toward, Vec3& at, float& yaw) override {   // (as fresh() has it)
             if (toward) { yaw = headingOf(Vec3{toward->x - x, 0.0f, toward->z - z}); at = w.clearAt(x, z, yaw, toward->y, [&](float a, float b) { return ground(a, b); }); return; }
@@ -896,7 +876,7 @@ struct World::Impl {
             }
         }
         aimed += ((autopilot ? 0.0f : 1.0f) - aimed) * std::min(dt * 3.0f, 1.0f);
-        if (!autopilot) { flyByHand(dt, in); engine(dt); return; }
+        if (!autopilot) { flyByHand(dt, in); engine(dt); went(at, dt); return; }
         {
             const Vec3 here = on(along), go = normalize(on(along + 20.0f) - here);
             const float gap = std::hypot(here.x - at.x, here.z - at.z);
@@ -959,8 +939,15 @@ struct World::Impl {
         if (p.at.y < static_cast<double>(floor_)) p.at.y += (static_cast<double>(floor_) - p.at.y) * static_cast<double>(std::min(dt * 6.0f, 1.0f));
         steer(dt, clampf((p.roll - lean) * 2.4f + 0.09f * std::sin(t * 2.3f + 0.6f) + 0.05f * std::sin(t * 5.1f), -1.0f, 1.0f), clampf((p.climb - p.pitch) * 3.2f + 0.55f * std::abs(p.turn) + 0.10f * std::sin(t * 1.7f + 2.0f), -1.0f, 1.0f), clampf(p.turn * 1.5f + 0.06f * std::sin(t * 2.9f), -1.0f, 1.0f));
         engine(dt);
+        went(at, dt);
     }
     void steer(float dt, float roll, float pitch, float yaw_) { steers(plane, dt, roll, pitch, yaw_); }
+    // How it has really gone this step: a falling one goes down faster than its nose says, and the others have to know it, or they see it hop.
+    Vec3 goes{0.0f, 0.0f, 0.0f};
+    void went(Vec3 was, float dt) {
+        const Vec3 now = plane.at.from(was) * (1.0f / std::max(dt, 1e-4f));
+        goes = dt > 0.0f && length(now) < 320.0f ? (length(goes) > 0.0f && length(now - goes) < 60.0f ? lerp(goes, now, std::min(dt * 12.0f, 1.0f)) : now) : Vec3{0.0f, 0.0f, 0.0f};
+    }
     void engine(float dt) { turnsOver(plane, damage, engines, alive, rng, dt), coughs = engines.coughs; }
     // By hand: it goes where its nose goes, turns the way it leans, gains speed downhill and loses it uphill; loops and rolls are all in it.
     void flyByHand(float dt, const Input& in) {
@@ -1045,6 +1032,7 @@ struct World::Impl {
     std::vector<int> wounds;                           // the cells that are hurt
     struct Puff { Vec3 at, vel, colour, streak; float size, grow, alpha, age, life, seed, drag, fall; int kind; };
     struct Piece { int craft = 0; Basis turn; Vec3 at, middle, vel, spin; Damage::Cells cells; float hurt[biplane::kRegions]; float reach = 1.0f, age = 0.0f, smokes = 0.0f, owed = 0.0f; bool rests = false, wet = false, flat = false, hull = false; Limp doll;
+        Falls falls;                                   // how the air takes it
         int tone = 0;
         Limp body;                                     // of one with bones: it is limp itself, and
         std::uint64_t has = 0;                         // these joints of it are here
@@ -1077,7 +1065,7 @@ struct World::Impl {
         p = {}, p.at = spotOf(to), p.yaw = headingOf(on(along + 60.0f) - to), p.own = basisFromYawPitch(p.yaw, 0.0f), p.loose = !byItself;
         autopilot = byItself, joining = false, untouched = 0.0f, cruise = 52.0f, aimYaw = p.yaw, aimPitch = 0.0f, chaseYaw = p.yaw;
         ours = {}, health = {}, pilotLost = told_ = false, ended = {}, std::fill(std::begin(fumes), std::end(fumes), 0.0f);
-        damage.fresh(), wounds.clear(), perished = grounded = false, perishedFor = 0.0f, alive = 1.0f, fall = 0.0f, shaken = 0.0f, engines.sag = 0.0f, engines.coughLeft = rng.range(35.0f, 70.0f), dodge = dodgeUp = 0.0f, smoking = false;
+        damage.fresh(), wounds.clear(), goes = {0.0f, 0.0f, 0.0f}, perished = grounded = false, perishedFor = 0.0f, alive = 1.0f, fall = 0.0f, shaken = 0.0f, engines.sag = 0.0f, engines.coughLeft = rng.range(35.0f, 70.0f), dodge = dodgeUp = 0.0f, smoking = false;
         std::fill(std::begin(struckLately), std::end(struckLately), 0.0f);
         for (float& d : sides) d = 260.0f;
         headYaw = headPitch = 0.0f, peering = false, ++cuts_, near_ = 1.0f;
@@ -1338,7 +1326,20 @@ struct World::Impl {
             float n = 0.0f;
             for (int r = 0; r < biplane::kRegions; ++r) if (c[static_cast<std::size_t>(r)]) sum += from.shape->cells[static_cast<std::size_t>(r)].mid, n += 1.0f, q.hurt[r] = std::max(q.hurt[r], 0.35f), q.flat = q.flat || r < biplane::kHull || r >= biplane::kThird;
             if (n < 1.0f) continue;
-            q.middle = sum / n, q.reach = 0.3f;
+            {   // where its weight is (the engine is most of it), and what it shows the air
+                using namespace biplane;
+                Vec3 weighs{0.0f, 0.0f, 0.0f}, lo{1e9f, 1e9f, 1e9f}, hi{-1e9f, -1e9f, -1e9f};
+                float mass = 0.0f;
+                for (int r = 0; r < kRegions; ++r) if (c[static_cast<std::size_t>(r)]) {
+                    const Cell& e = from.shape->cells[static_cast<std::size_t>(r)];
+                    const float m = from.shape->none[static_cast<std::size_t>(r)] ? 0.0f : r == kCore ? 8.0f : r >= kCowl && r < kCore ? 2.0f : r >= kTanks && r < kThird ? 2.0f : r >= kHull && r < kWheels ? 1.2f : r >= kGuns && r < kCabane ? 1.5f : r >= kStruts && r < kPods ? 0.2f : r >= kWheels && r < kCowl ? 0.8f : 0.45f;
+                    weighs += e.mid * m, mass += m;
+                    if (m > 0.0f) lo = minv(lo, minv(e.mid, e.tip)), hi = maxv(hi, maxv(e.mid, e.tip));
+                }
+                q.middle = mass > 0.0f ? weighs / mass : sum / n;
+                q.falls = Falls::of(std::max(mass, 0.3f), mass > 0.0f ? lo : q.middle, mass > 0.0f ? hi : q.middle, q.middle, chance_.unit() < 0.5f ? -1.0f : 1.0f, chance_.unit());
+            }
+            q.reach = 0.3f;
             for (int r = 0; r < biplane::kRegions; ++r) if (c[static_cast<std::size_t>(r)]) q.reach = std::max(q.reach, length(from.shape->cells[static_cast<std::size_t>(r)].tip - q.middle) + 0.6f);
             q.at = at_ + b.apply(q.middle), q.vel = v * chance_.range(0.80f, 0.95f) + b.apply(normalize(q.middle + Vec3{0.0f, 0.4f, 0.0f})) * chance_.range(2.0f, 6.0f), q.spin = Vec3{chance_.range(-3.0f, 3.0f), chance_.range(-2.0f, 2.0f), chance_.range(-5.0f, 5.0f)} * (1.6f / (1.0f + 0.35f * q.reach));
             q.smokes = c[biplane::kCore] ? 26.0f : c.count() > 5 ? 5.0f : 0.0f;
@@ -1486,7 +1487,6 @@ struct World::Impl {
     }
     void afterwards(float dt, const Input& in) {
         perishedFor += dt, alive = 0.0f;
-        if (!company.empty()) fetch(plane.at.f());
         plane.power *= std::exp(-dt * 4.0f), plane.turnover *= std::exp(-dt * 2.0f), plane.speed = 0.0f, aimed *= std::exp(-dt * 6.0f);
         if (dead_ >= 0 && dead_ < static_cast<int>(pieces.size())) plane.at = spotOf(pieces[static_cast<std::size_t>(dead_)].at), plane.at.y = std::max(plane.at.y, 0.0);
         const bool wants = in.again || in.fire || in.flares > 0 || in.roll != 0.0f || in.pitch != 0.0f || in.power != 0.0f || in.yaw != 0.0f;
@@ -1502,7 +1502,6 @@ struct World::Impl {
         for (float& t : struckLately) t = std::max(t - dt, 0.0f);
         const Basis b = p.own;
         const Vec3 at = p.at.f();
-        fetch(at);
         const float spin = p.spin;
         const auto turned = [&](int r, Vec3 q) { return shape().posed(r, q, spin); };
         const float g0 = groundAt(at.x, at.z), low = std::max(g0, seaAt(at.x, at.z));
@@ -1556,25 +1555,35 @@ struct World::Impl {
             if (std::max(damage.bend[0], damage.bend[1]) > 0.4f || damage.broken(kWheels) || damage.broken(kWheels + 1)) p.speed *= std::exp(-dt * 0.9f);
         }
         grounded = down_ || (grounded && at.y < g0 + 2.4f && p.speed < 28.0f);
-        // the hulls, to the plate: each cell from where it was to where it is
-        if (!fine.empty() && dt > 0.0f) {
+        // the hulls, to the plate: each part from where it was to where it is, and along it from its middle to its end (a mast or a wire goes between two points)
+        if (!reaches.empty() && dt > 0.0f) {
             const Vec3 back = v * dt + normalize(v + Vec3{0.0f, 1e-4f, 0.0f}) * 0.15f;
+            platesNear(at - back * 0.5f, shape().reach + length(back) * 0.5f + 1.0f, nearby);
+            const int steps = std::clamp(static_cast<int>(length(back) / 0.5f) + 1, 1, 8);
             int many = 0;
-            for (int r = 0; r < kRegions && !perished; ++r) {
+            Vec3 away{0.0f, 0.0f, 0.0f};
+            for (int r = 0; r < kRegions && !perished && !nearby.tris.empty(); ++r) {
                 if (!damage.on(r) || r == kPilotHead || struckLately[r] > 0.0f) continue;
                 const Cell& c = shape().cells[static_cast<std::size_t>(r)];
+                const Vec3 tip = at + b.apply(turned(r, c.tip)), mid = at + b.apply(turned(r, c.mid));
                 Vec3 where, facing;
-                bool hit = false;
-                for (const Vec3 q : {c.tip, c.mid}) { const Vec3 now = at + b.apply(turned(r, q)); if ((hit = strikes(now - back, now, &where, &facing))) break; }
+                bool hit = strikes(nearby, tip - back, tip, &where, &facing) || strikes(nearby, mid - back, mid, &where, &facing);
+                for (int j = 0; j < steps && !hit; ++j) { const Vec3 off = back * (static_cast<float>(j) / static_cast<float>(steps)); hit = strikes(nearby, mid - off, tip - off, &where, &facing); }
                 if (!hit) continue;
+                if (dot(facing, v) > 0.0f) facing = facing * -1.0f;
                 const float into = std::max(-dot(v, facing), 0.0f), fast = length(v);
                 const bool heart = (r >= kHull && r < kHull + 12) || r == kCore || r == kPilot;
                 if (heart && (into > 8.0f || fast > 38.0f)) { perish(End::Hull, where, facing, v); return; }
-                struckLately[r] = 0.10f, ++many;
+                struckLately[r] = 0.10f, ++many, away += facing;
                 for (int k = 0; k < 3; ++k) puff({where, facing * dust.range(4.0f, 14.0f) + v * 0.3f + any(8.0f), Vec3{1.9f, 0.95f, 0.30f}, {0.045f, 0.0f, 0.0f}, 0.03f, 0.0f, 1.0f, 0.0f, dust.range(0.3f, 0.9f), dust.unit(), 0.6f, 9.8f, 2});
                 const float side = dot(where - at, b.x);
-                p.rates.z += clampf(side * 0.10f, -0.5f, 0.5f), p.speed *= 0.985f, p.at.add(facing * 0.05f);
+                p.rates.z += clampf(side * 0.10f, -0.5f, 0.5f), p.speed *= 0.985f;
                 blow(r, 0.25f + into * 0.045f + fast * 0.008f, v);
+            }
+            if (many && length(away) > 0.01f) {   // and it does not go on through: its nose is turned off the plate, and it is set clear
+                const Vec3 n = normalize(away), f = p.own.forward(), axis = cross(f, n);
+                if (const float into = -dot(f, n); into > 0.0f && length(axis) > 1e-3f) roundBy(p.own, normalize(axis), std::min(into, 0.5f));
+                p.at.add(n * 0.3f);
             }
             if (many > 26) perish(End::Hull, at, b.forward() * -1.0f, v);   // (all over it at once)
         }
@@ -1591,12 +1600,19 @@ struct World::Impl {
             if (!shapes[q.craft].carcass.joints.empty()) limps(q, dt);
             else if (!q.rests) {
                 const Vec3 was = q.at;
-                const float s = length(q.vel), drag = q.flat ? 0.030f : 0.012f;
-                q.vel.y -= 9.81f * dt * (q.wet ? 0.25f : 1.0f), q.vel = q.vel * std::exp(-dt * (q.wet ? 1.6f : drag * s)), q.at += q.vel * dt;
+                if (q.wet) q.vel.y -= 9.81f * 0.25f * dt, q.vel = q.vel * std::exp(-dt * 1.6f), q.spin = q.spin * std::exp(-dt * 1.5f);
+                else q.falls.step(q.turn, q.vel, q.spin, q.age, dt);
+                q.at += q.vel * dt;
                 if (const float a = length(q.spin); a > 1e-3f) roundBy(q.turn, q.spin / a, a * dt);
-                q.spin = q.spin * std::exp(-dt * (q.wet ? 1.5f : 0.15f));
                 Vec3 where, facing;
-                if (strikes(was, q.at, &where, &facing)) q.at = where + facing * 0.3f, q.vel = (q.vel - facing * (1.35f * dot(q.vel, facing))) * 0.6f, q.spin = q.spin * 0.6f + any(1.5f);
+                const float off_ = clampf(q.lies >= 0.0f ? q.lies : q.reach * 0.2f, 0.12f, 0.6f);   // (how far its middle stays off a plate)
+                if (strikes(was, q.at + normalize(q.vel + Vec3{0.0f, -1e-3f, 0.0f}) * off_, &where, &facing)) {
+                    q.at = where + facing * off_;
+                    const float into = dot(q.vel, facing);
+                    if (into < 0.0f) q.vel -= facing * (into * (into < -5.0f ? 1.3f : 1.0f));   // (a hard blow throws it back a little)
+                    q.vel = q.vel * std::exp(-dt * 3.0f), q.spin = q.spin * std::exp(-dt * 9.0f);
+                    if (facing.y > 0.6f && length(q.vel) < 1.2f) q.rests = true, q.vel = {0.0f, 0.0f, 0.0f};   // (it lies there, and stays)
+                }
                 const float g = groundAt(q.at.x, q.at.z), w = seaAt(q.at.x, q.at.z), lies = q.lies >= 0.0f ? q.lies : q.flat ? 0.15f : q.hull ? 0.55f : std::min(q.reach * 0.35f, 0.6f);
                 if (!q.wet && w > g && q.at.y < w) {
                     q.wet = true, ++splashes;
@@ -1738,14 +1754,17 @@ struct World::Impl {
                     if (playing) shotOne(c, d * 18.0f); else { if (s.by < 0 && !slain.count(c.key)) enrage(c); fell(c, d * 18.0f); }
                     break;
                 }
+                Vec3 plate;
+                const float plated = !gone && !reaches.empty() && strikes(s.at, s.at + d * l, &plate) ? dot(plate - s.at, d) : 1e9f;
                 for (float m = 0.0f; m < l && !gone; m += 6.0f) {
-                    const Vec3 p = s.at + d * m;
+                    Vec3 p = s.at + d * m;
                     const float g = groundAt(p.x, p.z);
-                    const bool sea = g < 0.0f && p.y < 0.5f, sand = !sea && p.y < g, hull = !sea && !sand && wall(p);
+                    const bool sea = g < 0.0f && p.y < 0.5f, sand = !sea && p.y < g, hull = !sea && !sand && (reaches.empty() ? wall(p) : m + 6.0f > plated);
+                    if (hull && !reaches.empty()) p = plate;
                     if (!sea && !sand && !hull) continue;
                     gone = true, struck += s.by < 0;
-                    if (s.shell && !sea) { blast(hull ? p - d * 7.0f : Vec3{p.x, g + 0.8f, p.z}, 0.55f, {}); if (length(p - at) < 900.0f) ++booms; break; }
-                    const Vec3 back = hull ? p - d * 9.0f : Vec3{p.x, std::max(g, 0.0f) + 0.6f, p.z}, up = hull ? d * -1.0f : Vec3{0.0f, 1.0f, 0.0f};
+                    if (s.shell && !sea) { blast(hull ? p - d * 2.0f : Vec3{p.x, g + 0.8f, p.z}, 0.55f, {}); if (length(p - at) < 900.0f) ++booms; break; }
+                    const Vec3 back = hull ? p - d * 0.6f : Vec3{p.x, std::max(g, 0.0f) + 0.6f, p.z}, up = hull ? d * -1.0f : Vec3{0.0f, 1.0f, 0.0f};
                     const Vec3 c = sea ? Vec3{0.80f, 0.88f, 0.92f} : sand ? Vec3{0.62f, 0.47f, 0.31f} : Vec3{0.42f, 0.34f, 0.28f};
                     for (int j = 0; j < (sea ? 5 : 3); ++j) puff({back + any(0.6f), up * (sea ? dust.range(9.0f, 20.0f) : dust.range(3.0f, 8.0f)) + any(sea ? 2.0f : 3.0f), c, {}, sea ? 0.8f : 1.1f, sea ? 1.8f : 2.8f, 0.60f, 0.0f, sea ? 1.6f : 2.8f, dust.unit(), 1.3f, sea ? 9.0f : 0.5f, 0});
                     if (hull) {
@@ -2005,7 +2024,7 @@ struct World::Impl {
             b.up = normalize(lerp(normalize(held + Vec3{0.0f, 1e-4f, 0.0f}), dot(flat, flat) > 1.0f ? normalize(flat) : normalize(held), std::min(dt * 4.0f, 1.0f)));
             constexpr float kRound = 2.0f * kTau;
             b.phase = std::fmod(b.phase + dt * w.quick * (w.home ? 1.0f : 1.9f), kRound), b.beat += ((w.home ? 0.45f : 0.72f) - b.beat) * std::min(dt * 2.5f, 1.0f);
-            if (!w.home && !(playing && o_) && wall(b.at)) { dashed.push_back(b), ++it; continue; }   // (one that is after somebody else dies in their game)
+            if (!w.home && !(playing && o_) && (reaches.empty() ? wall(b.at) : strikes(b.at - w.vel * dt, b.at + normalize(w.vel) * 0.5f))) { dashed.push_back(b), ++it; continue; }   // (one that is after somebody else dies in their game)
             Beast seen_ = b;
             if (w.home && w.fresh && (w.merge > 0.0f || length(w.slot.at - b.at) < 7.0f)) {   // into its place again, by and by
                 w.merge += dt / 1.6f;
@@ -3512,7 +3531,7 @@ void World::begin(float x, float z, const Vec3* toward) {
 Flyer World::me() const {
     const Impl& w = *p_;
     Flyer f;
-    f.at = w.plane.at.f(), f.turn = w.plane.basis(), f.vel = f.turn.forward() * w.plane.speed, f.moves = w.plane.moves, f.throttle = w.plane.throttle, f.power = w.plane.power;
+    f.at = w.plane.at.f(), f.turn = w.plane.basis(), f.vel = length(w.goes) > 0.0f ? w.goes : f.turn.forward() * w.plane.speed, f.moves = w.plane.moves, f.throttle = w.plane.throttle, f.power = w.plane.power;
     f.fired = static_cast<std::uint16_t>(w.fired), f.flares = static_cast<std::uint8_t>(w.thrown), f.flags = static_cast<std::uint8_t>((!w.smoking ? 0 : w.has == match::Power::Plume ? match::Place::Plume : match::Place::Smokes) | (w.has == match::Power::Cannon ? match::Place::Shells : w.has == match::Power::Hornets ? match::Place::Hornets : 0)), f.tone = w.tone, f.craft = w.craft;
     return f;
 }
@@ -3636,7 +3655,6 @@ void World::shakes(float much) { p_->shakes_ = much; }
 void World::fieldOfView(float degrees) { p_->view0 = clampf(degrees, 30.0f, 100.0f); }
 std::vector<std::uint8_t> World::chart(int n) const { return p_->chart(n); }
 Air& World::air() { return p_->eyes; }
-void World::company(std::vector<Vec3> at) { p_->company = std::move(at); }
 bool World::land(std::uint64_t seed) { p_->lands.raise(seed); return p_->lands.raised(seed); }
 std::vector<std::uint8_t> World::landChart(int n) const { return p_->lands.chart(n, kLandChart); }
 float World::chartSide() const { return p_->square.cell * static_cast<float>(p_->square.n); }
@@ -3651,7 +3669,6 @@ void World::put(Vec3 at, float yaw, float pitch, float speed) {
     w.fresh(false);
     at.y += std::max(w.groundAt(at.x, at.z), 0.0f);
     w.plane.at = spotOf(at), w.plane.own = basisFromYawPitch(yaw * kDegree, pitch * kDegree), w.plane.yaw = yaw * kDegree, w.plane.pitch = pitch * kDegree, w.plane.speed = speed, w.chaseYaw = w.plane.yaw;
-    { const std::lock_guard hold(w.fineLock); w.fine.clear(); }
     logMessage("graveyard: put at %.0f, %.0f, %.0f (ground %.1f)", static_cast<double>(at.x), static_cast<double>(at.y), static_cast<double>(at.z), static_cast<double>(w.groundAt(at.x, at.z)));
 }
 void World::ram(float further) {
@@ -3747,7 +3764,7 @@ void World::log() const {
     times.log();
     const Vec3 a = p_->plane.at.f(), c = p_->camera.f();
     logMessage("graveyard: %s, %s, the head %.0f / %.0f deg", seated() ? "in the seat" : "outside", p_->autopilot ? "autopilot" : "by hand", static_cast<double>(p_->headYaw / kDegree), static_cast<double>(p_->headPitch / kDegree));
-    logMessage("graveyard: %d puffs, smoke %s, %d coughs, %.0f %% of the fluid, engine %.2f ill, %d hulls ready, %d flyers", static_cast<int>(p_->puffs.size()), p_->smoking ? "on" : "off", p_->coughs, static_cast<double>(p_->damage.fluid * 100.0f), static_cast<double>(p_->damage.engineHurt()), static_cast<int>(p_->fine.size()), static_cast<int>(p_->beasts.size()));
+    logMessage("graveyard: %d puffs, smoke %s, %d coughs, %.0f %% of the fluid, engine %.2f ill, %d flyers", static_cast<int>(p_->puffs.size()), p_->smoking ? "on" : "off", p_->coughs, static_cast<double>(p_->damage.fluid * 100.0f), static_cast<double>(p_->damage.engineHurt()), static_cast<int>(p_->beasts.size()));
     logMessage("graveyard: biplane at %.0f, %.0f, %.0f, %.0f m/s, head %.0f / %.0f deg, looks at %s; nearest wall %.0f m; camera at %.1f, %.1f, %.1f; way %.0f m", static_cast<double>(a.x), static_cast<double>(a.y), static_cast<double>(a.z), static_cast<double>(p_->plane.speed), static_cast<double>(p_->nodYaw / kDegree), static_cast<double>(p_->nodPitch / kDegree),
                p_->gazeAt >= 0 ? wrecks::name(p_->lying[static_cast<std::size_t>(p_->gazeAt)].model / wrecks::kDecays) : "nothing", static_cast<double>(p_->clear(a, p_->plane.basis().forward(), 400.0f)), static_cast<double>(c.x), static_cast<double>(c.y), static_cast<double>(c.z), static_cast<double>(p_->along));
 }

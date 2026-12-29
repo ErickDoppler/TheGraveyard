@@ -32,7 +32,7 @@ void Pilot::begin(float x, float z, const Vec3* toward) {
     air_->start(x, z, toward, at, yaw);
     p_ = {}, p_.at = spotOf(at), p_.yaw = yaw, p_.own = basisFromYawPitch(yaw, 0.0f), p_.loose = true, p_.throttle = 0.8f;
     damage_.shape = shape_, damage_.fresh(), health_ = {}, health_.shield = toward ? 30.0f : 0.0f, engine_ = {}, engine_.coughLeft = rng_.range(35.0f, 70.0f);
-    alive_ = 1.0f, fall_ = blindFor_ = afoot_ = reload_ = 0.0f, grounded_ = over_ = fast_ = trigger_ = smokes_ = false, by_ = match::kNobody, lostTo = "";
+    alive_ = 1.0f, fall_ = blindFor_ = afoot_ = reload_ = 0.0f, grounded_ = over_ = fast_ = trigger_ = smokes_ = false, by_ = match::kNobody, lostTo = "", goes_ = {0.0f, 0.0f, 0.0f};
     std::fill(std::begin(struckLately_), std::end(struckLately_), 0.0f);
     target_ = lastBy_ = from_ = fetches_ = -1, notion_ = {}, bullets_.clear(), hits.clear(), wants.clear(), uses.clear(), stings.clear(), bagged.clear(), hornets_.clear(), power_ = match::Power::None, holds_ = 0, blindUntil_ = -1.0, pressAt_ = 0.0, does_ = Does::Roams;
     gathered_ = thought_ = chosen_ = evadeFrom_ = evadeUntil_ = jinks_ = breakUntil_ = hideUntil_ = runUntil_ = runNext_ = hiddenSince_ = smokeUntil_ = roams_ = turnedUntil_ = checked_ = -1.0, hideNext_ = burstEnds_ = restEnds_ = 0.0, asked_ = -10.0;
@@ -73,7 +73,7 @@ void Pilot::struck(int part, int cell, std::uint8_t by, double now, bool shell) 
 }
 match::Place Pilot::place() const {
     match::Place p;
-    const Vec3 at = p_.at.f(), v = p_.own.forward() * p_.speed;
+    const Vec3 at = p_.at.f(), v = length(goes_) > 0.0f ? goes_ : p_.own.forward() * p_.speed;
     p.x = at.x, p.y = at.y, p.z = at.z, match::turnOf(p_.own, p.turn);
     const float vel[3] = {v.x, v.y, v.z}, m[4] = {p_.moves.x, p_.moves.y, p_.moves.z, p_.moves.w};
     for (int k = 0; k < 3; ++k) p.vel[k] = static_cast<std::int16_t>(clampf(vel[k] * 100.0f, -32000.0f, 32000.0f));
@@ -458,6 +458,7 @@ void Pilot::step(float dt, double now, const std::vector<Contact>& others, const
     stick.x = clampf(stick.x - 0.9f * (damage_.lever[0] - damage_.lever[1]) * 1.36f / std::max(damage_.ailerons, 0.3f), -1.0f, 1.0f), stick.z = clampf(stick.z - 0.8f * (damage_.lift[0] - damage_.lift[1]) * 1.6f / std::max(damage_.rudder, 0.3f), -1.0f, 1.0f);
     const Vec3 go = graveyard::flies(p_, damage_, stick, limbs, fast_, alive_, grounded_, fall_, clock_, dt, !lifelike_ && forceMost_ > 0 ? std::min(t.force, static_cast<float>(forceMost_)) : t.force, can_());
     touch(dt, go / dt);
+    goes_ = go / dt;                                    // (falling and all: what the others are told)
     if (!over_) rams(dt, go / dt);
     turnsOver(p_, damage_, engine_, alive_, rng_, dt), steers(p_, dt, stick.x, stick.y, stick.z);
     if (!over_) switch (health_.tick(dt, damage_)) {
@@ -560,7 +561,7 @@ void Pilot::guns(float dt, const std::vector<Contact>& others, bool fire) {
             const float u = clampf(dot(o, d), 0.0f, l), r = c.size * 0.62f + 0.45f;
             if (const Vec3 off = o - d * u; dot(off, off) < r * r && bag(c, true)) { gone = true; break; }
         }
-        for (float m = 0.0f; m < l && !gone; m += 6.0f) { const Vec3 p = s.at + d * m; gone = p.y < std::max(air_->ground(p.x, p.z), 0.0f) || air_->wall(p, bulletsNear_); }
+        for (float m = 0.0f; m < l && !gone; m += 6.0f) { const Vec3 p = s.at + d * m; gone = p.y < std::max(air_->ground(p.x, p.z), 0.0f); Vec3 facing; if (!gone && air_->wall(p, bulletsNear_)) gone = air_->blind(p, bulletsNear_) || air_->plate(p - d * 10.0f, p + d * 10.0f, &facing); }
         s.at += d * l;
         if (gone) bullets_[k] = bullets_.back(), bullets_.pop_back(); else ++k;
     }

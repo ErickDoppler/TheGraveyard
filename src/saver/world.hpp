@@ -145,7 +145,6 @@ public:
 
     // ---- the match ----
     Air& air();                                                    // the place, as the computer's pilots ask about it, from their own thread
-    void company(std::vector<mc::Vec3> at);                        // where those are, once a frame: the wrecks beside them get their plates too
     void limits(int turnMost, int forceMost);                      // without headsets, what a server allows: degrees a second (165: as it can), G (0: any)
     void lifelike(bool on);                                        // the aeroplane turns no quicker than a real one, and pulls no more G
     void play(bool on);                                            // no autopilot, no new aeroplane by itself; hits count

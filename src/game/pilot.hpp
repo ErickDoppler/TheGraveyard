@@ -129,6 +129,7 @@ private:
     graveyard::Health health_;
     graveyard::Engine engine_;
     float alive_ = 1.0f, fall_ = 0.0f, clock_ = 0.0f, blindFor_ = 0.0f, afoot_ = 0.0f;
+    mc::Vec3 goes_{0.0f, 0.0f, 0.0f};                    // how it went in the last step
     bool grounded_ = false, over_ = true, fast_ = false, trigger_ = false, smokes_ = false;
     std::uint8_t by_ = match::kNobody;
     match::Cause how_ = match::Cause::Crashed;

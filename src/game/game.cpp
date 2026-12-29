@@ -72,7 +72,7 @@ void Game::join(const std::string& to, bool lobby) {
 }
 void Game::leave(const std::string& why) {
     const bool hosted = server_.running();
-    bots_.close(), world_->company({}), client_.leave(), router_.close(), server_.stop();
+    bots_.close(), client_.leave(), router_.close(), server_.stop();
     if (in_) wasSeat_ = world_->seated(), world_->play(false), world_->lifelike(false), world_->limits(165, 0), world_->choose(1);
     amissFor_ = 0.0f, in_ = board_ = map_ = tab_ = talk_ = desk_ = false, news_.clear(), said_.clear(), quips_.clear(), line_.clear(), banning_ = 0;
     std::fill(flown_.begin(), flown_.end(), false);
@@ -187,7 +187,6 @@ void Game::frame(float dt, graveyard::Input& in, bool vr) {
         world_->flockClock(client_.serverTime(now_));
         bots_.skill(set.skill), bots_.talks(set.quips);
         if (bots_.many() && now_ - notedAt_ > 20.0) { notedAt_ = now_; const std::string s = bots_.log(); logMessage("match: %s", s.substr(0, s.find(';')).c_str()); }
-        world_->company(bots_.where());
         for (int k = 0; k < match::kPlayers; ++k) {
             const match::Player& p = client_.players()[static_cast<std::size_t>(k)];
             match::Client::Seen s;
